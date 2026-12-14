@@ -13,6 +13,13 @@ export interface Entity {
   vy: number;
 }
 
+export type AppliedEquipmentStats = {
+  attackFlat: number;
+  maxHp: number;
+  defense: number;
+  attackRange: number;
+};
+
 export interface Player extends Entity {
   type: 'player';
   playerName: string;
@@ -41,6 +48,8 @@ export interface Player extends Entity {
   lastGiftTime?: number;
   lastGiftKey?: string;
   relicAttackSpeedUntil?: number;
+  equipmentV4Applied?: boolean;
+  appliedEquipmentStats?: AppliedEquipmentStats;
 }
 
 export type { EnemyType } from './enemyRegistry';

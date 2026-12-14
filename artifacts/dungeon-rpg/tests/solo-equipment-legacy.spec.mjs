@@ -1,0 +1,63 @@
+import { readFileSync } from 'node:fs';
+import { test, expect } from '@playwright/test';
+
+// Captured from local test sessions of b655001c before equipment-version stamps
+// existed. The later room fixtures used accelerated combat, so their relative
+// saved totals are deliberate. No personal save, profile or cloud session.
+const variants = [
+  { id: 'fresh-restart', floor: 1, reason: 'restart-room', hp: 118, attack: 14, pending: false },
+  { id: 'later-restart', floor: 11, reason: 'restart-room', hp: 9999, attack: 14, pending: false },
+  { id: 'pending-gift', floor: 11, reason: 'room-complete', hp: 9999, attack: 14, pending: true },
+];
+
+for (const variant of variants) {
+  test(`legacy Solo save keeps correct equipment: ${variant.id}`, async ({ page }, testInfo) => {
+    const { save, meta } = JSON.parse(readFileSync(new URL(`./fixtures/solo-equipment/${variant.id}.json`, import.meta.url), 'utf8'));
+    expect(save).toMatchObject({ saveVersion: 5, floor: variant.floor, saveReason: variant.reason });
+    expect(save.equipmentV4Applied).toBeUndefined();
+    const errors = [];
+    page.on('pageerror', err => errors.push(err.message));
+    await page.addInitScript(({ save, meta }) => {
+      localStorage.setItem('dungeon-veil-language', 'de');
+      localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
+      localStorage.setItem('dungeon-veil-meta', JSON.stringify(meta));
+      localStorage.setItem('dungeon-veil-save', JSON.stringify(save));
+      sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
+    }, { save, meta });
+    await page.goto('./', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+    await page.getByRole('button', { name: /Fortsetzen/ }).first().tap();
+    const hud = page.getByTestId('run-hud');
+    const readTotals = () => page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-save')));
+    let key;
+    let hp = variant.hp;
+    let attack = variant.attack;
+    let defense = save.defense;
+
+    if (variant.pending) {
+      const offer = page.locator('[data-testid^="gift-choice-"]:not([data-testid="gift-choice-heal"]):not([data-testid="gift-choice-veilCache"]):not([data-testid="gift-choice-goldCache"])').first();
+      await expect(offer).toBeVisible({ timeout: 60_000 });
+      const observed = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence.snapshot());
+      expect.soft(observed.maxHp, 'pending gift must not have applied the same worn gear again').toBe(hp);
+      await page.screenshot({ path: testInfo.outputPath('pending-gift.png'), scale: 'css' });
+      key = (await offer.getAttribute('data-testid')).slice('gift-choice-'.length);
+      // Stat gifts may change totals; the legacy snapshot must not. The runtime
+      // reports the chosen rank, and the canonical deltas are asserted below.
+      if (key === 'maxHp') hp += 20;
+      if (key === 'attack') attack += 2;
+      if (key === 'defense') defense += 1;
+      await offer.tap();
+      await expect(page.locator('[data-testid^="gift-choice-"]').first()).toBeHidden();
+    }
+    await expect(hud).toBeVisible({ timeout: 60_000 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilRoomBuildState), { timeout: 60_000 }).toBe('ready');
+    await expect(page.getByTestId('run-health-panel')).toContainText(`RAUM ${variant.floor}/100`);
+    await page.screenshot({ path: testInfo.outputPath('resumed.png'), scale: 'css' });
+    await page.getByTestId('run-pause-control').tap();
+    await page.getByRole('button', { name: 'ZUM HAUPTMENÜ', exact: true }).tap();
+    await expect(hud).toBeHidden();
+    const result = await readTotals();
+    expect(result).toMatchObject({ maxHp: hp, attack, defense, attackRange: 560, floor: variant.floor, runSkills: key ? { ...save.runSkills, [key]: 1 } : save.runSkills });
+    expect(errors).toEqual([]);
+  });
+}

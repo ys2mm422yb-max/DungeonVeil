@@ -42,7 +42,7 @@ function enemyAttackForHit(engine: GameEngine, hitId: string): number | null {
   return Number.isFinite(attack) ? Math.max(1, Number(attack)) : null;
 }
 
-function initializeLoadout(engine: GameEngine) {
+export function synchronizeEquipmentLoadout(engine: GameEngine) {
   const player = engine.state.player as typeof engine.state.player & {
     critChance?: number;
     critDamageMultiplier?: number;
@@ -50,14 +50,35 @@ function initializeLoadout(engine: GameEngine) {
     equipmentV4Applied?: boolean;
   };
   const equipment = equipmentCombatModifiers();
-  if (!player.equipmentV4Applied) {
-    player.attack = Math.max(1, Math.round(player.attack + equipment.attackFlat));
-    player.defense = Math.max(0, player.defense + equipment.defense);
-    player.attackRange = Math.max(320, player.attackRange + equipment.attackRange);
-    player.maxHp = Math.max(1, player.maxHp + equipment.maxHp);
-    player.hp = Math.min(player.maxHp, player.hp + equipment.maxHp);
-    player.equipmentV4Applied = true;
+  const previous = player.appliedEquipmentStats;
+  const previousValid = previous && [previous.attackFlat, previous.defense, previous.maxHp, previous.attackRange].every(Number.isFinite);
+  const firstApplication = !player.equipmentV4Applied;
+  if (firstApplication || (previousValid && previous)) {
+    const prior = firstApplication ? null : previous;
+    const attackDelta = equipment.attackFlat - (prior?.attackFlat ?? 0);
+    const defenseDelta = equipment.defense - (prior?.defense ?? 0);
+    const hpDelta = equipment.maxHp - (prior?.maxHp ?? 0);
+    const rangeDelta = equipment.attackRange - (prior?.attackRange ?? 0);
+    if (attackDelta || defenseDelta || hpDelta || rangeDelta) {
+      player.attack = Math.max(1, Math.round(player.attack + attackDelta));
+      player.defense = Math.max(0, player.defense + defenseDelta);
+      player.attackRange = Math.max(320, player.attackRange + rangeDelta);
+      player.maxHp = Math.max(1, player.maxHp + hpDelta);
+      if (player.hp > 0) player.hp = Math.max(1, Math.min(player.maxHp, player.hp + hpDelta));
+      engine.adjustRoomEntryEquipment(attackDelta, defenseDelta, hpDelta);
+    }
+  } else {
+    // Older aggregate saves do not identify the applied HP/attack/defense bonus.
+    // Preserve those totals; range has a known base on the Solo continue path.
+    player.attackRange = Math.max(320, 520 + equipment.attackRange);
   }
+  if (firstApplication || !previousValid || !previous || previous.attackFlat !== equipment.attackFlat
+    || previous.maxHp !== equipment.maxHp || previous.defense !== equipment.defense || previous.attackRange !== equipment.attackRange) {
+    player.appliedEquipmentStats = {
+      attackFlat: equipment.attackFlat, maxHp: equipment.maxHp, defense: equipment.defense, attackRange: equipment.attackRange,
+    };
+  }
+  player.equipmentV4Applied = true;
   player.critChance = equipment.critChance;
   player.critDamageMultiplier = equipment.critDamageMultiplier;
   player.attackSpeedPercent = equipment.attackSpeedPercent;
@@ -139,7 +160,7 @@ export function updateEquipmentPlayerRuntimeV4(
   state: EquipmentPlayerRuntimeState,
   time: number,
 ): void {
-  initializeLoadout(engine);
+  synchronizeEquipmentLoadout(engine);
   const key = `${engine.state.chapter}:${engine.state.floor}`;
   if (state.roomKey !== key) {
     state.roomKey = key;

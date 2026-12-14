@@ -1,4 +1,5 @@
 import { ClassKey } from './classes';
+import type { AppliedEquipmentStats } from './entities';
 import { DungeonMap, generateDungeon } from './dungeon';
 import { UpgradeKey } from '../i18n/translations';
 import { normalizeChapter, normalizeClaimedChapterRewards, normalizeRoom } from './chapterProgression';
@@ -10,6 +11,8 @@ export const SAVE_VERSION = 5;
 export interface SaveData {
   saveVersion?: number;
   saveReason?: string;
+  equipmentV4Applied?: boolean;
+  appliedEquipmentStats?: AppliedEquipmentStats;
   playerName: string;
   playerClass: ClassKey;
   floor: number;

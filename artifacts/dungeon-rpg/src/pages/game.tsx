@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { synchronizeEquipmentLoadout } from '../game/equipmentPlayerRuntimeV4';
 import { GameEngine, GameState } from '../game/runEngine';
 import type { EnemyType } from '../game/entities';
 import type { EnemyFamilyId } from '../game/enemyRegistry';
@@ -300,7 +301,7 @@ export default function Game() {
           await preloadRequiredRunRoom(sessionSave.floor);
           if (cancelled) return;
           setSoloPersistence(engine, true);
-          engine.continueGame(sessionSave);
+          engine.continueGame(sessionSave, synchronizeEquipmentLoadout);
           setRunContext(createSoloRunContext());
           setActiveCoopLobby(null);
           setRemotePlayer(null);
@@ -485,7 +486,7 @@ export default function Game() {
     void (async () => {
       try {
         await preloadRequiredRunRoom(save.floor);
-        engine.continueGame(save);
+        engine.continueGame(save, synchronizeEquipmentLoadout);
         setSaveData(save);
         setGameState({ ...engine.state });
         markActiveRun(true);

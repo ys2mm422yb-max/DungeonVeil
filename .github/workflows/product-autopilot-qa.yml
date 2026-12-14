@@ -634,6 +634,7 @@ jobs:
             artifacts/dungeon-rpg/test-results/companion-damage-feedback-critical-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/armor-cloud-restore-painted-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/armor-cloud-restore-painted-${{ matrix.project }}.webm
+            artifacts/dungeon-rpg/test-results/solo-equipment-*-${{ matrix.project }}/*.png
             artifacts/dungeon-rpg/test-results/autopilot-guild-raid-language-portals-*-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/autopilot-guild-raid-language-portals-*-${{ matrix.project }}.webm
             artifacts/dungeon-rpg/test-results/player-death-solo-${{ matrix.project }}.png

@@ -127,14 +127,27 @@ export class GameEngine {
     this.emit();
   }
 
-  continueGame(save: SaveData): void {
+  continueGame(save: SaveData, prepareLoadout?: (engine: GameEngine) => void): void {
     const room = Math.max(1, Math.min(CHAPTER_ROOMS, save.floor || 1));
     const chapter = Math.max(1, save.chapter ?? 1);
     const map = generateRunRoom(room);
     this.state = this.makeState(save.playerName, map, room, chapter);
+    // A legacy restart can serialize the pre-loadout entry of a fresh run, or
+    // restore an entry that already contains gear, gifts and relic bonuses.
+    const base = this.state.player;
+    const isLegacyFreshEntry = chapter === 1 && room === 1 && save.level === 1
+      && (save.killCount ?? 0) === 0 && !Object.values(save.runSkills ?? {}).some(Boolean)
+      && save.hp === base.hp && save.maxHp === base.maxHp && save.attack === base.attack
+      && save.defense === base.defense && save.speed === base.speed;
+    const knownEquippedCheckpoint = ['equipment-loadout', 'dungeon-session', 'session', 'leave-run', 'ability', 'room-complete'].includes(save.saveReason ?? '')
+      || (save.saveReason === 'restart-room' && !isLegacyFreshEntry);
+    const hasAppliedLoadout = save.equipmentV4Applied ?? (save.saveVersion === 5 && knownEquippedCheckpoint);
     this.state.player = this.makePlayer(save.playerName, map, save.level, 0, save.hp, {
-      maxHp: save.maxHp, attack: save.attack, defense: save.defense, speed: save.speed, attackRange: 520,
+      maxHp: save.maxHp, attack: save.attack, defense: save.defense, speed: save.speed,
+      attackRange: hasAppliedLoadout && Number.isFinite(save.attackRange) ? save.attackRange : 520,
     });
+    this.state.player.equipmentV4Applied = hasAppliedLoadout;
+    if (hasAppliedLoadout && save.appliedEquipmentStats) this.state.player.appliedEquipmentStats = save.appliedEquipmentStats;
     this.state.killCount = save.killCount || 0;
     this.state.runSkills = save.runSkills ?? {};
     this.lastTime = 0;
@@ -142,6 +155,8 @@ export class GameEngine {
     this.enemyWindups.clear();
     this.spawnRoom();
     this.captureRoomEntrySnapshot();
+    // Solo may reconcile saved gear before either gameplay or its HUD sees the entry.
+    prepareLoadout?.(this);
     this.emit();
   }
 
@@ -153,6 +168,7 @@ export class GameEngine {
       attackRange: p.attackRange, skillRange: p.skillRange, killCount: this.state.killCount,
       worldX: p.x, worldY: p.y, dungeonEntranceX: 0, dungeonEntranceY: 0, playerX: p.x, playerY: p.y,
       inDungeon: false, overworldMap: this.state.map, savedAt: Date.now(), saveReason: reason, runSkills: this.state.runSkills,
+      equipmentV4Applied: p.equipmentV4Applied, appliedEquipmentStats: p.appliedEquipmentStats,
     });
   }
 
@@ -168,6 +184,21 @@ export class GameEngine {
       floor: this.state.floor, chapter: this.state.chapter, hp: p.hp, maxHp: p.maxHp, attack: p.attack,
       defense: p.defense, speed: p.speed, level: p.level, killCount: this.state.killCount,
       runSkills: { ...this.state.runSkills },
+    };
+  }
+
+  adjustRoomEntryEquipment(attackDelta: number, defenseDelta: number, maxHpDelta: number): void {
+    // Adjust the original entry state by the equipment change; never copy live
+    // combat damage or room-earned gains into the restart checkpoint.
+    const entry = this.roomEntrySnapshot;
+    if (!entry || !attackDelta && !defenseDelta && !maxHpDelta) return;
+    const maxHp = Math.max(1, entry.maxHp + maxHpDelta);
+    this.roomEntrySnapshot = {
+      ...entry,
+      attack: Math.max(1, Math.round(entry.attack + attackDelta)),
+      defense: Math.max(0, entry.defense + defenseDelta),
+      maxHp,
+      hp: entry.hp > 0 ? Math.max(1, Math.min(maxHp, entry.hp + maxHpDelta)) : entry.hp,
     };
   }
 
