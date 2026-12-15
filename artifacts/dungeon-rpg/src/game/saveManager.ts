@@ -1,4 +1,5 @@
-import { ClassKey } from './classes';
+import { CLASS_DEFS, ClassKey } from './classes';
+import type { AppliedEquipmentStats } from './entities';
 import { DungeonMap, generateDungeon } from './dungeon';
 import { UpgradeKey } from '../i18n/translations';
 import { normalizeChapter, normalizeClaimedChapterRewards, normalizeRoom } from './chapterProgression';
@@ -10,6 +11,9 @@ export const SAVE_VERSION = 5;
 export interface SaveData {
   saveVersion?: number;
   saveReason?: string;
+  equipmentV4Applied?: boolean;
+  appliedEquipmentStats?: AppliedEquipmentStats;
+  legacyLoadoutDeltaAnchor?: AppliedEquipmentStats;
   playerName: string;
   playerClass: ClassKey;
   floor: number;
@@ -108,6 +112,33 @@ export function loadGame(): SaveData | null {
   }
 }
 
+// V5 aggregate checkpoints did not store their equipment breakdown. Some
+// checkpoints are known to already include gear; a fresh Room 1 restart is not.
+export function isEquippedLegacyCheckpoint(save: SaveData): boolean {
+  if (save.playerClass !== 'archer' || save.saveVersion !== 5) return false;
+  const base = CLASS_DEFS.archer;
+  const isFreshEntry = (save.chapter ?? 1) === 1 && save.floor === 1 && save.level === 1
+    && (save.killCount ?? 0) === 0 && !Object.values(save.runSkills ?? {}).some(Boolean)
+    && save.hp === base.maxHp && save.maxHp === base.maxHp && save.attack === base.attack
+    && save.defense === base.defense && save.speed === base.speed;
+  return ['equipment-loadout', 'dungeon-session', 'session', 'leave-run', 'ability', 'room-complete', 'chapter-complete'].includes(save.saveReason ?? '')
+    // Older builds discarded the checkpoint reason on rename. Preserve an
+    // aggregate rather than applying gear again; never infer a pending gift.
+    || ((save.saveReason === 'restart-room' || save.saveReason === 'player-name-change') && !isFreshEntry);
+}
+
+// Record equipment as observed immediately BEFORE a local mutation, to apply
+// only the observed change on Continue. This is not a reconstruction of what
+// was worn when an old aggregate save was created.
+export function preserveLegacyLoadoutDeltaAnchor(observed: AppliedEquipmentStats): boolean {
+  const save = loadGame();
+  if (!save || save.inDungeon || save.equipmentV4Applied !== undefined || !isEquippedLegacyCheckpoint(save)
+    || save.appliedEquipmentStats || save.legacyLoadoutDeltaAnchor) return true;
+  return saveGame({ ...save, legacyLoadoutDeltaAnchor: {
+    attackFlat: observed.attackFlat, defense: observed.defense, maxHp: observed.maxHp, attackRange: observed.attackRange,
+  } });
+}
+
 export function renameSavedPlayerName(playerName: string): SaveData | null {
   const name = String(playerName ?? '').trim().replace(/\s+/g, ' ').slice(0, 18);
   if (name.length < 2) return null;
@@ -116,7 +147,7 @@ export function renameSavedPlayerName(playerName: string): SaveData | null {
   const next: SaveData = {
     ...current,
     playerName: name,
-    saveReason: 'player-name-change',
+    // Keep the checkpoint: Solo resume needs it for gear and pending gifts.
     savedAt: Date.now(),
   };
   return saveGame(next) ? next : null;

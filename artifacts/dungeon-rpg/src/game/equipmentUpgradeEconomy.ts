@@ -1,3 +1,5 @@
+import { redesignedEquipmentCombatModifiers } from './equipmentCombatV4';
+import { preserveLegacyLoadoutDeltaAnchor } from './saveManager';
 import { ACTIVE_EQUIPMENT, isActiveEquipmentId } from './equipmentRedesign';
 import {
   loadMetaProgression,
@@ -69,10 +71,12 @@ export function upgradeMetaItemBalanced(id: EquipmentId, random: () => number = 
 
   const fromLevel = progress.level;
   const chance = equipmentUpgradeSuccessChance(fromLevel);
+  const success = Math.max(0, Math.min(0.999999999, Number(random()) || 0)) < chance;
+  if (success && meta.equipped[ACTIVE_EQUIPMENT[id].slot] === id
+    && !preserveLegacyLoadoutDeltaAnchor(redesignedEquipmentCombatModifiers(meta))) return meta;
   meta.gold -= cost.gold;
   meta.dust -= cost.dust;
   progress.copies -= cost.copies;
-  const success = Math.max(0, Math.min(0.999999999, Number(random()) || 0)) < chance;
   if (success) progress.level += 1;
 
   // Upgrade attempts intentionally consume resources. Touch the guarded profile

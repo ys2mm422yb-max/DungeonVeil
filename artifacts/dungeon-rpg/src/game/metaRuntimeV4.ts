@@ -21,5 +21,9 @@ export function applyMetaLoadoutToNewRun(engine: GameEngine) {
   player.critDamageMultiplier = stats.critDamageMultiplier;
   player.attackSpeedPercent = stats.attackSpeedPercent;
   player.equipmentV4Applied = true;
+  player.appliedEquipmentStats = {
+    attackFlat: stats.attackFlat, maxHp: stats.maxHp, defense: stats.defense, attackRange: stats.attackRange,
+  };
+  engine.adjustRoomEntryEquipment(stats.attackFlat, stats.defense, stats.maxHp);
   engine.saveNow('equipment-loadout');
 }

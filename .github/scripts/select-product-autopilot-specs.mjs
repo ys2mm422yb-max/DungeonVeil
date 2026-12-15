@@ -20,6 +20,8 @@ const ALL_SPECS = [
   'tests/guild-raid-lobby-mobile.spec.mjs',
   'tests/guild-raid-language-portals.spec.mjs',
   'tests/armor-cloud-restore-render.spec.mjs',
+  'tests/solo-equipment-resume.spec.mjs',
+  'tests/solo-equipment-legacy.spec.mjs',
 ];
 
 const SPEC_SET = new Set(ALL_SPECS);
@@ -81,6 +83,9 @@ function addSafetySpecs(selected, changedFiles) {
   }
   if (/armor.*cloud|cloud.*restore|restore.*armor/i.test(joined)) {
     add('tests/armor-cloud-restore-render.spec.mjs');
+  }
+  if (changedFiles.some(file => /^artifacts\/dungeon-rpg\/(?:src\/game\/(?:equipmentPlayerRuntimeV4|metaRuntimeV4|runEngine|saveManager|entities)\.ts$|src\/pages\/game\.tsx$|tests\/fixtures\/solo-equipment\/)/.test(file))) {
+    add('tests/solo-equipment-resume.spec.mjs', 'tests/solo-equipment-legacy.spec.mjs');
   }
   if (/install-playwright-deps-bounded|product-autopilot-qa|full-game-regression/i.test(joined)) {
     // Central browser workflow changes must still prove a genuine browser journey.
@@ -180,6 +185,17 @@ function selfTest() {
   });
   for (const required of ['tests/autopilot-product-journeys.spec.mjs', 'tests/spectator-performance.spec.mjs', 'tests/armor-cloud-restore-render.spec.mjs']) {
     if (!renderer.includes(required)) throw new Error(`Renderer safety selection omitted ${required}`);
+  }
+
+  for (const file of ['src/game/saveManager.ts', 'src/game/equipmentPlayerRuntimeV4.ts', 'src/pages/game.tsx', 'tests/fixtures/solo-equipment/pending-gift.json']) {
+    const saveSafety = resolveSelection({
+      eventName: 'pull_request',
+      body: block(['tests/spectator-performance.spec.mjs']),
+      changedFiles: [`artifacts/dungeon-rpg/${file}`],
+    });
+    if (saveSafety.join(',') !== 'tests/spectator-performance.spec.mjs,tests/solo-equipment-resume.spec.mjs,tests/solo-equipment-legacy.spec.mjs') {
+      throw new Error(`Save/equipment change did not select both Solo resume specs: ${file}`);
+    }
   }
 
   const push = resolveSelection({ eventName: 'push', body: block(['tests/spectator-performance.spec.mjs']), changedFiles: [] });
