@@ -441,6 +441,13 @@ test('Block 20 installed iPhone menu preserves portrait and touch through lifecy
   await expect.poll(() => page.locator('#root').evaluate(element => element.inert)).toBe(true);
   await page.setViewportSize(portrait);
   await expect(page.getByTestId('portrait-orientation-blocker')).toBeHidden();
+  await expect.poll(() => page.locator('#root').evaluate(element => element.inert)).toBe(false);
+  const restoredProfile = page.getByTestId('main-menu-profile-badge');
+  await assertCenterHitTarget(restoredProfile, 'profile after portrait recovery');
+  await restoredProfile.tap();
+  await expect(page.getByTestId('player-profile-panel')).toBeVisible();
+  await page.getByRole('button', { name: /Profil schließen|Close profile/i }).tap();
+  await expect(page.getByTestId('player-profile-panel')).toHaveCount(0);
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
   await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
   await assertLockCalls(lockSequence);
