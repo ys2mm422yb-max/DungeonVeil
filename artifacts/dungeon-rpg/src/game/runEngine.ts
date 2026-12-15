@@ -1,7 +1,7 @@
 import { CLASS_DEFS, ClassKey } from './classes';
 import { DungeonMap, TILE_SIZE, isWalkable, TileType } from './dungeon';
 import { CHAPTER_ROOMS, generateRunRoom, isBossRoom } from './chapterRun';
-import { saveGame, SaveData } from './saveManager';
+import { isEquippedLegacyCheckpoint, saveGame, SaveData } from './saveManager';
 import { Enemy, EnemyType, Item, Chest, DamageNumber, Particle, Player, VisualEffect } from './entities';
 import { makeHitSpark, makeParticles, makeStepDust, distance } from './combat';
 import { UpgradeKey } from '../i18n/translations';
@@ -132,22 +132,17 @@ export class GameEngine {
     const chapter = Math.max(1, save.chapter ?? 1);
     const map = generateRunRoom(room);
     this.state = this.makeState(save.playerName, map, room, chapter);
-    // A legacy restart can serialize the pre-loadout entry of a fresh run, or
-    // restore an entry that already contains gear, gifts and relic bonuses.
-    const base = this.state.player;
-    const isLegacyFreshEntry = chapter === 1 && room === 1 && save.level === 1
-      && (save.killCount ?? 0) === 0 && !Object.values(save.runSkills ?? {}).some(Boolean)
-      && save.hp === base.hp && save.maxHp === base.maxHp && save.attack === base.attack
-      && save.defense === base.defense && save.speed === base.speed;
-    const knownEquippedCheckpoint = ['equipment-loadout', 'dungeon-session', 'session', 'leave-run', 'ability', 'room-complete'].includes(save.saveReason ?? '')
-      || (save.saveReason === 'restart-room' && !isLegacyFreshEntry);
-    const hasAppliedLoadout = save.equipmentV4Applied ?? (save.saveVersion === 5 && knownEquippedCheckpoint);
+    const isLegacyAggregate = save.equipmentV4Applied === undefined && isEquippedLegacyCheckpoint(save);
+    const hasAppliedLoadout = save.equipmentV4Applied ?? isLegacyAggregate;
+    const anchor = isLegacyAggregate && !save.appliedEquipmentStats && save.legacyLoadoutDeltaAnchor;
+    const validAnchor = anchor && [anchor.attackFlat, anchor.defense, anchor.maxHp, anchor.attackRange].every(Number.isFinite) ? anchor : undefined;
     this.state.player = this.makePlayer(save.playerName, map, save.level, 0, save.hp, {
       maxHp: save.maxHp, attack: save.attack, defense: save.defense, speed: save.speed,
-      attackRange: hasAppliedLoadout && Number.isFinite(save.attackRange) ? save.attackRange : 520,
+      attackRange: validAnchor ? Math.max(320, 520 + validAnchor.attackRange)
+        : hasAppliedLoadout && Number.isFinite(save.attackRange) ? save.attackRange : 520,
     });
     this.state.player.equipmentV4Applied = hasAppliedLoadout;
-    if (hasAppliedLoadout && save.appliedEquipmentStats) this.state.player.appliedEquipmentStats = save.appliedEquipmentStats;
+    if (hasAppliedLoadout) this.state.player.appliedEquipmentStats = save.appliedEquipmentStats ?? validAnchor;
     this.state.killCount = save.killCount || 0;
     this.state.runSkills = save.runSkills ?? {};
     this.lastTime = 0;

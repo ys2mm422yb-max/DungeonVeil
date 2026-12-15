@@ -1,3 +1,5 @@
+import { redesignedEquipmentCombatModifiers } from './equipmentCombatV4';
+import { preserveLegacyLoadoutDeltaAnchor } from './saveManager';
 import { ACTIVE_EQUIPMENT, ACTIVE_EQUIPMENT_IDS, ACTIVE_EQUIPMENT_SLOTS, isActiveEquipmentId, legacyReplacementFor } from './equipmentRedesign';
 import { knownEquipmentId, migrateLegacyMetaToV4, normalizeProgress, numericProgressValue } from './metaMigrationV4';
 import type { EquipmentId, EquipmentSlot, MetaProgression } from './metaProgressionTypes';
@@ -120,6 +122,8 @@ export function equipMetaItem(rawId: EquipmentId) {
   const id = isActiveEquipmentId(rawId) ? rawId : legacyReplacementFor(rawId);
   const meta = loadMetaProgression();
   if (!meta.owned[id]) return meta;
-  meta.equipped[ACTIVE_EQUIPMENT[id].slot] = id;
+  const slot = ACTIVE_EQUIPMENT[id].slot;
+  if (meta.equipped[slot] === id || !preserveLegacyLoadoutDeltaAnchor(redesignedEquipmentCombatModifiers(meta))) return meta;
+  meta.equipped[slot] = id;
   return saveMetaProgression(meta);
 }

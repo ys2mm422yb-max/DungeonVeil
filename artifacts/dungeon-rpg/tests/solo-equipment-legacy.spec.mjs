@@ -61,3 +61,47 @@ for (const variant of variants) {
     expect(errors).toEqual([]);
   });
 }
+
+test('legacy Solo applies menu equipment change across reload before Continue', async ({ page }, testInfo) => {
+  const { save, meta } = JSON.parse(readFileSync(new URL('./fixtures/solo-equipment/later-restart.json', import.meta.url), 'utf8'));
+  expect(save).toMatchObject({ saveVersion: 5, floor: 11, saveReason: 'restart-room', maxHp: 9999, attack: 14 });
+  expect(save.equipmentV4Applied).toBeUndefined();
+  meta.owned['ash-bow'] = { level: 1, copies: 4 };
+  meta.owned['ember-bow'] = { level: 1, copies: 0 };
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(({ save, meta }) => {
+    sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
+    if (sessionStorage.getItem('solo-legacy-menu-fixture-set')) return;
+    sessionStorage.setItem('solo-legacy-menu-fixture-set', '1');
+    localStorage.setItem('dungeon-veil-language', 'de');
+    localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
+    localStorage.setItem('dungeon-veil-meta', JSON.stringify(meta));
+    localStorage.setItem('dungeon-veil-save', JSON.stringify(save));
+  }, { save, meta });
+  await page.goto('./', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await page.getByTestId('main-menu-equipment-navigation').getByRole('button').tap();
+  const ember = page.getByRole('button', { name: /Glutbogen/ }).first();
+  await ember.tap();
+  const equip = page.getByTestId('equipment-equip-button');
+  await expect(equip).toHaveText('AUSRÜSTEN');
+  await equip.tap();
+  await expect(equip).toHaveText('AKTIV');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-meta')).equipped.bow)).toBe('ember-bow');
+  await page.screenshot({ path: testInfo.outputPath('ember-equipped.png'), scale: 'css' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await page.getByRole('button', { name: /Fortsetzen/ }).first().tap();
+  const hud = page.getByTestId('run-hud');
+  await expect(hud).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilRoomBuildState), { timeout: 60_000 }).toBe('ready');
+  await expect(page.getByTestId('run-health-panel')).toContainText('RAUM 11/100');
+  await page.screenshot({ path: testInfo.outputPath('resume-after-ember.png'), scale: 'css' });
+  await page.getByTestId('run-pause-control').tap();
+  await page.getByRole('button', { name: 'ZUM HAUPTMENÜ', exact: true }).tap();
+  await expect(hud).toBeHidden();
+  const result = await page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-save')));
+  expect(result).toMatchObject({ floor: 11, maxHp: 9999, attack: 12, defense: save.defense, attackRange: 560, runSkills: save.runSkills });
+  expect(errors).toEqual([]);
+});

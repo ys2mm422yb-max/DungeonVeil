@@ -1,3 +1,6 @@
+import { redesignedEquipmentCombatModifiers } from './equipmentCombatV4';
+import { preserveLegacyLoadoutDeltaAnchor } from './saveManager';
+
 export type OptionalEquipmentSlot = 'quiver';
 
 export type OptionalEquipmentState = Readonly<{
@@ -42,6 +45,8 @@ export function isOptionalEquipmentSlotEquipped(slot: OptionalEquipmentSlot): bo
 
 export function setOptionalEquipmentSlotEquipped(slot: OptionalEquipmentSlot, equipped: boolean): OptionalEquipmentState {
   const current = loadOptionalEquipmentState();
+  if (current.equipped[slot] === Boolean(equipped)
+    || !preserveLegacyLoadoutDeltaAnchor(redesignedEquipmentCombatModifiers())) return current;
   const next = normalize({
     ...current,
     equipped: { ...current.equipped, [slot]: Boolean(equipped) },
