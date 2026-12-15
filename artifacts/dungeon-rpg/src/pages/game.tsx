@@ -393,7 +393,7 @@ export default function Game() {
     try {
       await preloadRequiredRunRoom(1);
       beginMetaRun();
-      engine.startNewGame(name, 'archer');
+      engine.startNewGame(name, 'archer', 'solo');
       beginPlayerProfileRun(engine.state.chapter, engine.state.floor);
       applyMetaLoadoutToNewRun(engine);
       setSaveData(loadGame());

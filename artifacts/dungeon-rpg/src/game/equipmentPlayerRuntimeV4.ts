@@ -42,6 +42,27 @@ function enemyAttackForHit(engine: GameEngine, hitId: string): number | null {
   return Number.isFinite(attack) ? Math.max(1, Number(attack)) : null;
 }
 
+function initializeLegacyLoadout(engine: GameEngine) {
+  const player = engine.state.player as typeof engine.state.player & {
+    critChance?: number;
+    critDamageMultiplier?: number;
+    attackSpeedPercent?: number;
+    equipmentV4Applied?: boolean;
+  };
+  const equipment = equipmentCombatModifiers();
+  if (!player.equipmentV4Applied) {
+    player.attack = Math.max(1, Math.round(player.attack + equipment.attackFlat));
+    player.defense = Math.max(0, player.defense + equipment.defense);
+    player.attackRange = Math.max(320, player.attackRange + equipment.attackRange);
+    player.maxHp = Math.max(1, player.maxHp + equipment.maxHp);
+    player.hp = Math.min(player.maxHp, player.hp + equipment.maxHp);
+    player.equipmentV4Applied = true;
+  }
+  player.critChance = equipment.critChance;
+  player.critDamageMultiplier = equipment.critDamageMultiplier;
+  player.attackSpeedPercent = equipment.attackSpeedPercent;
+}
+
 export function synchronizeEquipmentLoadout(engine: GameEngine) {
   const player = engine.state.player as typeof engine.state.player & {
     critChance?: number;
@@ -160,7 +181,8 @@ export function updateEquipmentPlayerRuntimeV4(
   state: EquipmentPlayerRuntimeState,
   time: number,
 ): void {
-  synchronizeEquipmentLoadout(engine);
+  if (engine.usesSoloEquipmentReconciliation) synchronizeEquipmentLoadout(engine);
+  else initializeLegacyLoadout(engine);
   const key = `${engine.state.chapter}:${engine.state.floor}`;
   if (state.roomKey !== key) {
     state.roomKey = key;
