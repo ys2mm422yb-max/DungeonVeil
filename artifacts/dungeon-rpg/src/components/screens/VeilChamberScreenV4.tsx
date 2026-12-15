@@ -170,8 +170,8 @@ export function VeilChamberScreen({ onBack }: { onBack: () => void }) {
     setQuiverEquipped(isOptionalEquipmentSlotEquipped('quiver'));
   };
   const unequipQuiver = () => {
-    setOptionalEquipmentSlotEquipped('quiver', false);
-    setQuiverEquipped(false);
+    const next = setOptionalEquipmentSlotEquipped('quiver', false);
+    setQuiverEquipped(next.equipped.quiver);
   };
 
   const wideContent = tab === 'relic' || tab === 'companion';
