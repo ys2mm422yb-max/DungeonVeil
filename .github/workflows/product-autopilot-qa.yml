@@ -83,6 +83,8 @@ jobs:
         run: node artifacts/dungeon-rpg/tests/guild-mail-equipment-ux-contract.mjs
       - name: Verify room-title viewport contract before expensive journeys
         run: node artifacts/dungeon-rpg/tests/viewport-uncovered-window-contract.mjs --self-test
+      - name: Verify Solo equipment mode isolation
+        run: node artifacts/dungeon-rpg/tests/solo-equipment-mode-isolation-runtime.mjs
       - name: Verify TypeScript
         run: pnpm run typecheck
       - name: Build GitHub Pages output once
@@ -585,6 +587,24 @@ jobs:
           retention-days: 7
           compression-level: 9
           path: artifacts/dungeon-rpg/test-results/full-game-results.json
+      - name: Compact oversized Android tablet PNG evidence without changing pixels
+        if: steps.product-tests.outcome == 'success' && matrix.project == 'android-tablet-chromium'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=artifacts/dungeon-rpg/test-results
+          png_bytes="$(find "$root" -name '*.png' -type f -printf '%s\n' | awk '{ sum += $1 } END { printf "%.0f", sum }')"
+          if (( png_bytes < 90 * 1024 * 1024 )); then
+            exit 0
+          fi
+          compactor=artifacts/dungeon-rpg/scripts/compact-product-evidence-png.py
+          if ! python3 "$compactor" --self-test; then
+            echo "::warning::Optional extra PNG compaction is unavailable; the unchanged evidence budget still applies."
+            exit 0
+          fi
+          if ! timeout --signal=TERM --kill-after=5s 330s python3 "$compactor" "$root" "$((6 * 1024 * 1024))"; then
+            echo "::warning::Extra PNG compaction stopped; the unchanged evidence budget still applies."
+          fi
       - name: Generate deterministic evidence file manifest
         if: steps.product-tests.outcome == 'success'
         run: >-
@@ -634,6 +654,7 @@ jobs:
             artifacts/dungeon-rpg/test-results/companion-damage-feedback-critical-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/armor-cloud-restore-painted-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/armor-cloud-restore-painted-${{ matrix.project }}.webm
+            artifacts/dungeon-rpg/test-results/solo-equipment-*-${{ matrix.project }}/*.png
             artifacts/dungeon-rpg/test-results/autopilot-guild-raid-language-portals-*-${{ matrix.project }}.png
             artifacts/dungeon-rpg/test-results/autopilot-guild-raid-language-portals-*-${{ matrix.project }}.webm
             artifacts/dungeon-rpg/test-results/player-death-solo-${{ matrix.project }}.png

@@ -75,11 +75,23 @@ function isIncludedEvidence(name) {
 }
 
 async function collectEntries(rootPath) {
-  const names = await fs.readdir(rootPath);
+  const children = await fs.readdir(rootPath, { withFileTypes: true });
+  const names = [];
+  for (const child of children) {
+    if (isIncludedEvidence(child.name)) names.push(child.name);
+    // Solo equipment tests save original screenshots in Playwright's own
+    // per-test folder. Match the same scoped folders as the upload step.
+    if (!/^solo-equipment-(?:resume|legacy)-.+-(?:iphone-webkit|android-chromium|ipad-portrait-webkit|android-tablet-chromium)$/.test(child.name)) continue;
+    if (!child.isDirectory() || child.isSymbolicLink()) {
+      throw new Error(`Solo equipment evidence folder must be a regular directory: ${child.name}`);
+    }
+    const files = await fs.readdir(path.join(rootPath, child.name));
+    for (const name of files.filter((file) => file.endsWith('.png'))) {
+      names.push(path.join(child.name, name));
+    }
+  }
   const entries = [];
-
   for (const name of names.sort((a, b) => a.localeCompare(b))) {
-    if (!isIncludedEvidence(name)) continue;
     const extension = path.extname(name).toLowerCase();
 
     const filePath = path.join(rootPath, name);
@@ -160,6 +172,13 @@ async function selfTest() {
     await fs.writeFile(path.join(root, 'runtime-monitor-negative-probe-device.webm'), Buffer.from('runtime-probe-video'));
     await fs.writeFile(path.join(root, 'runtime-monitor-negative-probe-device.trace.zip'), Buffer.from('runtime-probe-trace'));
     await fs.writeFile(path.join(root, 'runtime-monitor-negative-probe-device.log'), Buffer.from('runtime-probe-log'));
+    const soloDirectory = 'solo-equipment-legacy-lega-aaa9d-rect-equipment-pending-gift-android-chromium';
+    const soloEvidencePath = `${soloDirectory}/pending-gift.png`;
+    await fs.mkdir(path.join(root, soloDirectory));
+    const soloPng = Buffer.from(png);
+    soloPng.writeUInt32BE(412, 16);
+    await fs.writeFile(path.join(root, soloEvidencePath), soloPng);
+    await fs.writeFile(path.join(root, soloDirectory, 'unexpected.txt'), Buffer.from('excluded'));
     const output = path.join(root, 'manifest.json');
     const manifest = await createManifest(root, output);
     const expectedPaths = [
@@ -170,11 +189,12 @@ async function selfTest() {
       'runtime-monitor-negative-probe-device.log',
       'runtime-monitor-negative-probe-device.trace.zip',
       'runtime-monitor-negative-probe-device.webm',
+      soloEvidencePath,
     ];
     if (manifest.files.map((entry) => entry.path).join(',') !== expectedPaths.join(',')) {
       throw new Error('Manifest deterministic SHA-256 deduplication, player-death evidence coverage or runtime-monitor probe coverage is invalid');
     }
-    if (manifest.mediaFiles !== 7 || manifest.uniqueMediaFiles !== 7 || manifest.duplicateHashes.length !== 0 || manifest.deduplicatedFiles.length !== 3) {
+    if (manifest.mediaFiles !== 8 || manifest.uniqueMediaFiles !== 8 || manifest.duplicateHashes.length !== 0 || manifest.deduplicatedFiles.length !== 3) {
       throw new Error('Manifest duplicate evidence, player-death evidence or runtime-monitor probe coverage was not deterministic');
     }
     const removedPaths = manifest.deduplicatedFiles.map((entry) => entry.removed).sort();

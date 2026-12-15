@@ -1,7 +1,7 @@
 import { CLASS_DEFS, ClassKey } from './classes';
 import { DungeonMap, TILE_SIZE, isWalkable, TileType } from './dungeon';
 import { CHAPTER_ROOMS, generateRunRoom, isBossRoom } from './chapterRun';
-import { saveGame, SaveData } from './saveManager';
+import { isEquippedLegacyCheckpoint, saveGame, SaveData } from './saveManager';
 import { Enemy, EnemyType, Item, Chest, DamageNumber, Particle, Player, VisualEffect } from './entities';
 import { makeHitSpark, makeParticles, makeStepDust, distance } from './combat';
 import { UpgradeKey } from '../i18n/translations';
@@ -76,6 +76,9 @@ export class GameEngine {
   state: RunGameState;
   lastTime = 0;
   ignoreRoomPropCollisions = false;
+  private equipmentMode: 'solo' | 'legacy' = 'legacy';
+
+  get usesSoloEquipmentReconciliation(): boolean { return this.equipmentMode === 'solo'; }
   private lastStepTime = 0;
   private lastUiEmitTime = 0;
   private roomAnnouncedClear = false;
@@ -115,7 +118,8 @@ export class GameEngine {
     };
   }
 
-  startNewGame(name: string, _cls: ClassKey = 'archer'): void {
+  startNewGame(name: string, _cls: ClassKey = 'archer', equipmentMode: 'solo' | 'legacy' = 'legacy'): void {
+    this.equipmentMode = equipmentMode;
     const map = generateRunRoom(1);
     this.state = this.makeState(name, map, 1, 1);
     this.lastTime = 0;
@@ -127,14 +131,23 @@ export class GameEngine {
     this.emit();
   }
 
-  continueGame(save: SaveData): void {
+  continueGame(save: SaveData, prepareSoloLoadout?: (engine: GameEngine) => void): void {
+    this.equipmentMode = prepareSoloLoadout ? 'solo' : 'legacy';
     const room = Math.max(1, Math.min(CHAPTER_ROOMS, save.floor || 1));
     const chapter = Math.max(1, save.chapter ?? 1);
     const map = generateRunRoom(room);
     this.state = this.makeState(save.playerName, map, room, chapter);
+    const isLegacyAggregate = this.usesSoloEquipmentReconciliation && save.equipmentV4Applied === undefined && isEquippedLegacyCheckpoint(save);
+    const hasAppliedLoadout = this.usesSoloEquipmentReconciliation && (save.equipmentV4Applied ?? isLegacyAggregate);
+    const anchor = isLegacyAggregate && !save.appliedEquipmentStats && save.legacyLoadoutDeltaAnchor;
+    const validAnchor = anchor && [anchor.attackFlat, anchor.defense, anchor.maxHp, anchor.attackRange].every(Number.isFinite) ? anchor : undefined;
     this.state.player = this.makePlayer(save.playerName, map, save.level, 0, save.hp, {
-      maxHp: save.maxHp, attack: save.attack, defense: save.defense, speed: save.speed, attackRange: 520,
+      maxHp: save.maxHp, attack: save.attack, defense: save.defense, speed: save.speed,
+      attackRange: validAnchor ? Math.max(320, 520 + validAnchor.attackRange)
+        : hasAppliedLoadout && Number.isFinite(save.attackRange) ? save.attackRange : 520,
     });
+    if (this.usesSoloEquipmentReconciliation) this.state.player.equipmentV4Applied = hasAppliedLoadout;
+    if (hasAppliedLoadout) this.state.player.appliedEquipmentStats = save.appliedEquipmentStats ?? validAnchor;
     this.state.killCount = save.killCount || 0;
     this.state.runSkills = save.runSkills ?? {};
     this.lastTime = 0;
@@ -142,6 +155,8 @@ export class GameEngine {
     this.enemyWindups.clear();
     this.spawnRoom();
     this.captureRoomEntrySnapshot();
+    // Solo may reconcile saved gear before either gameplay or its HUD sees the entry.
+    prepareSoloLoadout?.(this);
     this.emit();
   }
 
@@ -153,6 +168,9 @@ export class GameEngine {
       attackRange: p.attackRange, skillRange: p.skillRange, killCount: this.state.killCount,
       worldX: p.x, worldY: p.y, dungeonEntranceX: 0, dungeonEntranceY: 0, playerX: p.x, playerY: p.y,
       inDungeon: false, overworldMap: this.state.map, savedAt: Date.now(), saveReason: reason, runSkills: this.state.runSkills,
+      ...(this.usesSoloEquipmentReconciliation ? {
+        equipmentV4Applied: p.equipmentV4Applied, appliedEquipmentStats: p.appliedEquipmentStats,
+      } : {}),
     });
   }
 
@@ -168,6 +186,21 @@ export class GameEngine {
       floor: this.state.floor, chapter: this.state.chapter, hp: p.hp, maxHp: p.maxHp, attack: p.attack,
       defense: p.defense, speed: p.speed, level: p.level, killCount: this.state.killCount,
       runSkills: { ...this.state.runSkills },
+    };
+  }
+
+  adjustRoomEntryEquipment(attackDelta: number, defenseDelta: number, maxHpDelta: number): void {
+    // Adjust the original entry state by the equipment change; never copy live
+    // combat damage or room-earned gains into the restart checkpoint.
+    const entry = this.roomEntrySnapshot;
+    if (!this.usesSoloEquipmentReconciliation || !entry || !attackDelta && !defenseDelta && !maxHpDelta) return;
+    const maxHp = Math.max(1, entry.maxHp + maxHpDelta);
+    this.roomEntrySnapshot = {
+      ...entry,
+      attack: Math.max(1, Math.round(entry.attack + attackDelta)),
+      defense: Math.max(0, entry.defense + defenseDelta),
+      maxHp,
+      hp: entry.hp > 0 ? Math.max(1, Math.min(maxHp, entry.hp + maxHpDelta)) : entry.hp,
     };
   }
 
