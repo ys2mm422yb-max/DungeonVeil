@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
+import assertStrict from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
 const read = relative => readFile(new URL(relative, import.meta.url), 'utf8');
 const [balance, reserve, collection, selection, runtime, scene, readability, chip, management, profileSummary, stage, equipment, ownProfile, publicProfile, spectatorStage, duo, worldBoss, progression] = await Promise.all([
@@ -100,4 +103,71 @@ const hasSimulatorReserve = progression.includes('requiredWithoutCompanion: true
     || progression.includes('average: COMPANION_RESERVE_V4.averageEffectivePower'));
 assert(hasSimulatorReserve, 'base-game completeness reserve missing');
 console.log(JSON.stringify({ companions: 5, firstFindChapter: 2, maxLevel: 5, preRunSelection: true, inRunSwitching: false, basicAttacks: true, articulatedMotion: true, freeRoleAwareMovement: true, readableInDarkRooms: true, soloCap: 1, duoCap: 2, aiHz: 10, sharedRunRenderer: true }, null, 2));
+const root = fileURLToPath(new URL('../', import.meta.url));
+const server = await createServer({ root, logLevel: 'silent', server: { middlewareMode: true }, appType: 'custom' });
+try {
+  const { GameEngine } = await server.ssrLoadModule('/src/game/runEngine.ts');
+  const reserveModule = await server.ssrLoadModule('/src/game/companionReserveV4.ts');
+  const shootAtPrimary = (lethal, withSecondTarget = true, multishot = false) => {
+    const engine = new GameEngine();
+    engine.spawnRoom();
+    const [primary, second] = engine.state.enemies;
+    assertStrict.ok(primary && second, 'Fresh room must have two enemies for the target identity contract');
+    const { player } = engine.state;
+    const px = player.x + 16;
+    const py = player.y + 16;
+    Object.assign(primary, { x: px - primary.width / 2, y: py - primary.height / 2 - 60, hp: lethal ? 1 : 300 });
+    Object.assign(second, { x: px + 60 - second.width / 2, y: py - second.height / 2 - 100, hp: 300 });
+    engine.state.enemies = withSecondTarget ? [primary, second] : [primary];
+    if (multishot) engine.state.runSkills.multishot = 1;
+    // Isolate target choice from room geometry; the browser test covers draw and release.
+    engine.shotPathBlocked = () => false;
+    const shotAt = performance.now() + 10;
+    engine.autoShoot(shotAt);
+    assertStrict.equal(player.lastAttackTime, shotAt, 'The real engine must fire a shot');
+    assertStrict.equal(player.lastAttackTargetId, primary.id, 'Record the actual primary target of that arrow, even if it dies');
+    assertStrict.equal(primary.hp <= 0, lethal, 'Validate that the fixture crosses the intended kill boundary');
+    return { engine, player, enemies: engine.state.enemies, primary, second, shotAt };
+  };
+
+  const lethal = shootAtPrimary(true);
+  const resolveTarget = reserveModule.resolveCompanionCriticalTargetV4;
+  assertStrict.equal(typeof resolveTarget, 'function', 'Use the shared runtime Khar target resolver');
+  assert(runtime.includes('resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies)'), 'Khar must use the tested resolver and actual bow target');
+  assertStrict.equal(resolveTarget(lethal.player.lastAttackTargetId, lethal.enemies), undefined, 'Do not mark a corpse or retarget to the healthy second enemy');
+  assertStrict.equal(lethal.second.hp, 300, 'The arrow must not damage the unrelated control enemy');
+
+  const lone = shootAtPrimary(true, false);
+  assertStrict.equal(resolveTarget(lone.player.lastAttackTargetId, lone.enemies), undefined, 'Last-enemy kill cannot emit a critical support target');
+  const alive = shootAtPrimary(false);
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [alive.second, alive.primary]), alive.primary, 'The actual target wins after the enemy list reorders');
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [alive.second]), undefined, 'Never fall back when the target is removed');
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [{ ...alive.primary, isDead: true }, alive.second]), undefined, 'Death flag blocks expired visual actors even with positive HP');
+  assertStrict.equal(resolveTarget(undefined, alive.enemies), undefined, 'No confirmed arrow target means no support');
+  const multi = shootAtPrimary(true, true, true);
+  assertStrict.ok(multi.second.hp > 0 && multi.second.hp < 300, 'Multishot secondary must actually be hit and survive');
+  assertStrict.equal(resolveTarget(multi.player.lastAttackTargetId, multi.enemies), undefined, 'Multishot must not substitute a surviving secondary for a dead primary');
+  multi.engine.autoShoot(multi.shotAt + 1);
+  assertStrict.equal(multi.player.lastAttackTime, multi.shotAt + 1, 'Latest shot must replace the old timestamp');
+  assertStrict.equal(resolveTarget(multi.player.lastAttackTargetId, multi.enemies), multi.second, 'Latest shot owns the support target');
+
+  const realDateNow = Date.now;
+  try {
+    // Force the collision boundary without publishing test-only clock behavior.
+    Date.now = () => 1_800_000_000_000;
+    const restart = shootAtPrimary(false);
+    const targetId = restart.primary.id;
+    restart.engine.saveNow = () => true; // Persistence is outside this engine-only fixture.
+    restart.engine.restartCurrentRoom();
+    assertStrict.ok(restart.engine.state.enemies.some(enemy => enemy.id === targetId), 'The fixture must exercise same-ID respawn within one millisecond');
+    assertStrict.equal(restart.player.lastAttackTime, restart.shotAt, 'Restart preserves the shared animation and proc timestamp contract');
+    assertStrict.equal(resolveTarget(restart.player.lastAttackTargetId, restart.engine.state.enemies), undefined, 'Restart must not carry a pending shot into a respawned target');
+  } finally {
+    Date.now = realDateNow;
+  }
+  console.log('Khar arrow target: live, lethal, last enemy, reordered, removed and expired target scenarios passed.');
+} finally {
+  await server.close();
+}
+
 console.log('Companion collection V5 passed: rare unlocks, dust upgrades, fixed run selection, free role-aware movement and five distinct readable animated allies are present.');

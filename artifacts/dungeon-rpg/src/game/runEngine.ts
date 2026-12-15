@@ -220,6 +220,7 @@ export class GameEngine {
     p.y = this.state.map.startY * TILE_SIZE + 4;
     p.state = 'idle';
     p.attackCooldown = 0;
+    p.lastAttackTargetId = undefined;
     p.dodgeCooldown = 0;
     p.invincibleUntil = 0;
     this.state.killCount = entry.killCount;
@@ -365,6 +366,7 @@ export class GameEngine {
     const multiRank = skillRank(this.state.runSkills, 'multishot');
     const targets = visible.slice(0, Math.min(1 + multiRank, visible.length));
     const primary = targets[0];
+    p.lastAttackTargetId = primary.id;
     const primaryX = primary.x + primary.width / 2;
     const primaryY = primary.y + primary.height / 2;
     const baseAngle = Math.atan2(primaryY - py, primaryX - px);

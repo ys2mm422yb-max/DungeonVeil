@@ -4,6 +4,7 @@ import { getMyCoopLobby } from '../game/coopLobbyOnline';
 import {
   companionDamageAttributionV4,
   createCompanionReservationV4,
+  resolveCompanionCriticalTargetV4,
   type CompanionRoleV4,
 } from '../game/companionReserveV4';
 import {
@@ -17,7 +18,6 @@ export const COMPANION_ACTION_EVENT_V4 = 'dungeon-veil-companion-action-v4';
 
 const TILE = 40;
 const COMPANION_DAMAGE_FEEDBACK_MS = 1_050;
-const RECENT_COMBAT_TARGET_MS = 1_200;
 const CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS = 2_600;
 type CompanionAuthority = 'solo' | 'host' | 'guest' | 'unknown';
 
@@ -41,11 +41,6 @@ type CompanionDamageFeedback = {
 };
 
 type ProjectedPoint = { left: number; top: number; clamped: boolean };
-
-type RecentCombatTarget = {
-  target: GameState['enemies'][number];
-  observedAt: number;
-};
 
 const clamp = (value: number, minimum: number, maximum: number) => Math.max(minimum, Math.min(maximum, value));
 
@@ -173,7 +168,6 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
   const basicAttackCountRef = useRef(0);
   const lastSpecialActionRef = useRef(0);
   const lastPlayerAttackRef = useRef(gameState.player.lastAttackTime);
-  const recentCombatTargetRef = useRef<RecentCombatTarget | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const feedbackPaintTokenRef = useRef(0);
   const activeDamageFeedbackRef = useRef<CompanionDamageFeedback | null>(null);
@@ -191,7 +185,6 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
     basicAttackCountRef.current = 0;
     lastSpecialActionRef.current = 0;
     lastPlayerAttackRef.current = gameState.player.lastAttackTime;
-    recentCombatTargetRef.current = null;
     feedbackPaintTokenRef.current += 1;
     if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = null;
@@ -233,7 +226,6 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       const state = stateRef.current;
       previousHpRef.current = state.player.hp;
       lastPlayerAttackRef.current = state.player.lastAttackTime;
-      recentCombatTargetRef.current = null;
     };
     const freezeRuntime = () => {
       runtimeFrozenRef.current = true;
@@ -321,13 +313,11 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       });
       const canWriteEnemies = modeRef.current === 'solo' || authorityRef.current === 'host';
       const target = nearestEnemy(state);
-      const previousCombatTarget = recentCombatTargetRef.current;
 
       if (runtimeFrozenRef.current) {
         if (markerRef.current) markerRef.current.dataset.criticalSpecialReady = 'false';
         previousHpRef.current = state.player.hp;
         lastPlayerAttackRef.current = state.player.lastAttackTime;
-        recentCombatTargetRef.current = null;
         return;
       }
 
@@ -335,12 +325,9 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
         if (markerRef.current) markerRef.current.dataset.criticalSpecialReady = 'false';
         previousHpRef.current = state.player.hp;
         lastPlayerAttackRef.current = state.player.lastAttackTime;
-        recentCombatTargetRef.current = null;
         return;
       }
 
-      if (target) recentCombatTargetRef.current = { target, observedAt: now };
-      else if (previousCombatTarget && now - previousCombatTarget.observedAt > RECENT_COMBAT_TARGET_MS) recentCombatTargetRef.current = null;
 
       if (target && now - lastBasicAttackRef.current >= companionAttackIntervalV5(activeLevel)) {
         const origin = localCompanionOrigin(state);
@@ -382,10 +369,8 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
 
       if (activeRole === 'critical-support') {
         const playerAttack = state.player.lastAttackTime;
-        const recentTarget = previousCombatTarget && now - previousCombatTarget.observedAt <= RECENT_COMBAT_TARGET_MS
-          ? previousCombatTarget.target
-          : null;
-        const criticalTarget = recentTarget ?? target;
+        // Khar follows the arrow's real primary target, not the next nearby enemy.
+        const criticalTarget = resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies);
         if (criticalTarget && playerAttack > lastPlayerAttackRef.current && now - lastSpecialActionRef.current >= CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS) {
           const damage = companionDamageAttributionV4(reservation, state.player.attack * power * 0.72);
           if (damage.damage > 0) {
@@ -491,7 +476,6 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
     const interval = window.setInterval(tick, 100);
     return () => {
       window.clearInterval(interval);
-      recentCombatTargetRef.current = null;
       feedbackPaintTokenRef.current += 1;
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
       feedbackTimerRef.current = null;
