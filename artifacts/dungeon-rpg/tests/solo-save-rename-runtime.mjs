@@ -35,3 +35,21 @@ for (const checkpoint of [
   try { assert.deepEqual(actual, expected); } catch (error) { failures.push(error.message); }
 }
 assert.deepEqual(failures, []);
+
+// Older builds already replaced the checkpoint reason. Preserve known
+// aggregate values without fabricating a gift from incomplete history.
+for (const variant of [
+  { save: { ...fixture.save, hp: 17, saveReason: 'player-name-change' }, expected: [17, 9999, 14] },
+  { save: { ...fixture.save, floor: 1, chapter: 1, level: 1, killCount: 0, runSkills: {}, hp: 100, maxHp: 100, attack: 10, defense: 4, speed: 218,
+    saveReason: 'player-name-change' }, expected: [118, 118, 14] },
+]) {
+  localStorage.setItem('dungeon-veil-save', JSON.stringify(variant.save));
+  localStorage.setItem('dungeon-veil-meta', JSON.stringify(fixture.meta));
+  const engine = new GameEngine();
+  engine.continueGame(variant.save, synchronizeEquipmentLoadout);
+  const { hp, maxHp, attack } = engine.state.player;
+  const actual = [hp, maxHp, attack];
+  console.log(JSON.stringify({ actual, expected: variant.expected }));
+  assert.deepEqual(actual, variant.expected);
+  assert.equal(shouldRestorePendingGift(variant.save), false);
+}

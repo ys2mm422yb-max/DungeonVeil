@@ -122,7 +122,9 @@ export function isEquippedLegacyCheckpoint(save: SaveData): boolean {
     && save.hp === base.maxHp && save.maxHp === base.maxHp && save.attack === base.attack
     && save.defense === base.defense && save.speed === base.speed;
   return ['equipment-loadout', 'dungeon-session', 'session', 'leave-run', 'ability', 'room-complete', 'chapter-complete'].includes(save.saveReason ?? '')
-    || (save.saveReason === 'restart-room' && !isFreshEntry);
+    // Older builds discarded the checkpoint reason on rename. Preserve an
+    // aggregate rather than applying gear again; never infer a pending gift.
+    || ((save.saveReason === 'restart-room' || save.saveReason === 'player-name-change') && !isFreshEntry);
 }
 
 // Record equipment as observed immediately BEFORE a local mutation, to apply

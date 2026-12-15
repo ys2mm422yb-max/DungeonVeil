@@ -12,10 +12,12 @@ const { setOptionalEquipmentSlotEquipped, isOptionalEquipmentSlotEquipped } = ji
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/solo-equipment/later-restart.json', import.meta.url), 'utf8'));
 const records = new Map();
 let denySaveWrite = false;
+let denyQuiverWrite = false;
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
   getItem: key => records.get(key) ?? null,
   setItem: (key, value) => {
     if (denySaveWrite && key === 'dungeon-veil-save') throw new Error('test storage write declined');
+    if (denyQuiverWrite && key === 'dungeon-veil-optional-equipment-v1') throw new Error('test optional setting write declined');
     records.set(key, String(value));
   },
 } });
@@ -74,3 +76,17 @@ denySaveWrite = false;
 assert.equal(isOptionalEquipmentSlotEquipped('quiver'), true);
 assert.equal(resume().state.player.attack, fixture.save.attack);
 console.log('failed checkpoint write leaves item, upgrade, quiver and attack intact');
+
+seed();
+const events = [];
+window.addEventListener('dungeon-veil-optional-equipment-changed', event => events.push(event.detail.equipped.quiver));
+denyQuiverWrite = true;
+const reported = setOptionalEquipmentSlotEquipped('quiver', false).equipped.quiver;
+denyQuiverWrite = false;
+assert.ok(loadGame().legacyLoadoutDeltaAnchor, 'checkpoint write succeeded before optional-state write failed');
+const actualAfterFailure = [reported, isOptionalEquipmentSlotEquipped('quiver'), resume().state.player.attackRange, ...events];
+console.log(JSON.stringify({ actualAfterFailure, expected: [true, true, 560] }));
+assert.deepEqual(actualAfterFailure, [true, true, 560]);
+assert.equal(setOptionalEquipmentSlotEquipped('quiver', false).equipped.quiver, false);
+assert.deepEqual(events, [false]);
+assert.equal(resume().state.player.attackRange, 520);

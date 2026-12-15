@@ -52,7 +52,11 @@ export function setOptionalEquipmentSlotEquipped(slot: OptionalEquipmentSlot, eq
     equipped: { ...current.equipped, [slot]: Boolean(equipped) },
     updatedAt: Date.now(),
   });
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(next)); } catch {}
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    return current;
+  }
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(OPTIONAL_EQUIPMENT_EVENT, { detail: next }));
   return next;
 }

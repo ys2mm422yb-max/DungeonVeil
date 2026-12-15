@@ -6,13 +6,15 @@ import { test, expect } from '@playwright/test';
 // saved totals are deliberate. No personal save, profile or cloud session.
 const variants = [
   { id: 'fresh-restart', floor: 1, reason: 'restart-room', hp: 118, attack: 14, pending: false },
+  { id: 'old-renamed', fixtureId: 'later-restart', floor: 11, reason: 'player-name-change', hp: 9999, attack: 14, pending: false },
   { id: 'later-restart', floor: 11, reason: 'restart-room', hp: 9999, attack: 14, pending: false },
   { id: 'pending-gift', floor: 11, reason: 'room-complete', hp: 9999, attack: 14, pending: true },
 ];
 
 for (const variant of variants) {
   test(`legacy Solo save keeps correct equipment: ${variant.id}`, async ({ page }, testInfo) => {
-    const { save, meta } = JSON.parse(readFileSync(new URL(`./fixtures/solo-equipment/${variant.id}.json`, import.meta.url), 'utf8'));
+    const { save, meta } = JSON.parse(readFileSync(new URL(`./fixtures/solo-equipment/${variant.fixtureId ?? variant.id}.json`, import.meta.url), 'utf8'));
+    if (variant.id === 'old-renamed') Object.assign(save, { hp: 17, saveReason: variant.reason });
     expect(save).toMatchObject({ saveVersion: 5, floor: variant.floor, saveReason: variant.reason });
     expect(save.equipmentV4Applied).toBeUndefined();
     const errors = [];
@@ -103,5 +105,66 @@ test('legacy Solo applies menu equipment change across reload before Continue', 
   await expect(hud).toBeHidden();
   const result = await page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-save')));
   expect(result).toMatchObject({ floor: 11, maxHp: 9999, attack: 12, defense: save.defense, attackRange: 560, runSkills: save.runSkills });
+  expect(errors).toEqual([]);
+});
+
+test('legacy Solo keeps quiver equipped if the optional-state write fails', async ({ page }, testInfo) => {
+  const { save, meta } = JSON.parse(readFileSync(new URL('./fixtures/solo-equipment/later-restart.json', import.meta.url), 'utf8'));
+  expect(save).toMatchObject({ saveVersion: 5, floor: 11, attackRange: 560 });
+  expect(save.equipmentV4Applied).toBeUndefined();
+  const errors = [];
+  page.on('pageerror', err => errors.push(err.message));
+  await page.addInitScript(({ save, meta }) => {
+    sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
+    if (sessionStorage.getItem('solo-quiver-fixture-set')) return;
+    sessionStorage.setItem('solo-quiver-fixture-set', '1');
+    localStorage.setItem('dungeon-veil-language', 'de');
+    localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
+    localStorage.setItem('dungeon-veil-meta', JSON.stringify(meta));
+    localStorage.setItem('dungeon-veil-save', JSON.stringify(save));
+    window.quiverWriteProbe = { blocked: true, attempts: 0, events: [] };
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (this === localStorage && key === 'dungeon-veil-optional-equipment-v1' && window.quiverWriteProbe.blocked) {
+        window.quiverWriteProbe.attempts++;
+        throw new DOMException('Test optional state quota failure', 'QuotaExceededError');
+      }
+      return setItem.call(this, key, value);
+    };
+    addEventListener('dungeon-veil-optional-equipment-changed', event => window.quiverWriteProbe.events.push(event.detail.equipped.quiver));
+  }, { save, meta });
+  await page.goto('./', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await page.getByTestId('main-menu-equipment-navigation').getByRole('button').tap();
+  await page.getByTestId('equipment-category-tabs').getByRole('button', { name: /Köcher/i }).tap();
+  const unequip = page.getByTestId('equipment-unequip-button');
+  await expect(unequip).toHaveText('ABLEGEN');
+  await unequip.tap();
+  await expect.poll(() => page.evaluate(() => window.quiverWriteProbe.attempts)).toBe(1);
+  const observe = () => page.evaluate(() => ({
+    events: window.quiverWriteProbe.events,
+    stored: JSON.parse(localStorage.getItem('dungeon-veil-optional-equipment-v1'))?.equipped.quiver ?? true,
+    anchor: Boolean(JSON.parse(localStorage.getItem('dungeon-veil-save')).legacyLoadoutDeltaAnchor),
+  }));
+  expect.soft(await observe()).toEqual({ events: [], stored: true, anchor: true });
+  await page.screenshot({ path: testInfo.outputPath('quiver-after-failed-write.png'), scale: 'css' });
+  await expect(unequip).toHaveText('ABLEGEN', { timeout: 3_000 });
+
+  await page.evaluate(() => { window.quiverWriteProbe.blocked = false; });
+  await unequip.tap();
+  await expect(page.getByTestId('equipment-equip-button')).toHaveText('AUSRÜSTEN');
+  expect(await observe()).toEqual({ events: [false], stored: false, anchor: true });
+  await page.screenshot({ path: testInfo.outputPath('quiver-after-successful-write.png'), scale: 'css' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await page.getByRole('button', { name: /Fortsetzen/ }).first().tap();
+  await expect(page.getByTestId('run-hud')).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilRoomBuildState), { timeout: 60_000 }).toBe('ready');
+  await page.screenshot({ path: testInfo.outputPath('resumed-without-quiver.png'), scale: 'css' });
+  await page.getByTestId('run-pause-control').tap();
+  await page.getByRole('button', { name: 'ZUM HAUPTMENÜ', exact: true }).tap();
+  await expect(page.getByTestId('run-hud')).toBeHidden();
+  const result = await page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-save')));
+  expect(result).toMatchObject({ floor: 11, maxHp: 9999, attack: 14, defense: save.defense, attackRange: 520, runSkills: save.runSkills });
   expect(errors).toEqual([]);
 });
