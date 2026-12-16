@@ -244,3 +244,30 @@
     line-height: 1.1;
   }
 }
+
+
+/* A ready event can arrive before the first portrait frame after rotation. */
+@media (orientation: portrait) {
+  [data-testid="run-three-host"]:not([data-terminal-render-mode])
+    > canvas[data-run-frame-orientation="landscape"] {
+    visibility: hidden;
+  }
+
+  /* Keep a quiet veil marker if the room transition already timed out. */
+  :root:not([data-dungeon-veil-room-loading="1"])
+    [data-testid="run-canvas-host"]:has(> [data-testid="run-three-host"]:not([data-terminal-render-mode])
+      > canvas:is([data-run-frame-orientation="landscape"], [data-run-frame-orientation="portrait-presenting"]))::after {
+    content: "";
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    width: clamp(5rem, 19vw, 8rem);
+    aspect-ratio: 4 / 5;
+    transform: translate(-50%, -50%);
+    border: 1px solid rgba(167, 139, 250, 0.48);
+    border-radius: 50%;
+    background: radial-gradient(ellipse, #1d103f 17%, #381e72 45%, transparent 76%);
+    box-shadow: 0 0 32px rgba(109, 40, 217, 0.42);
+    pointer-events: none;
+  }
+}

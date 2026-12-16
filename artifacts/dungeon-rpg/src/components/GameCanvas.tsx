@@ -1,3 +1,4 @@
+import { isSoloRestartPresentationHeld, runRoomPaintKey } from '../game/runPortraitPresentation';
 import React, { useEffect, useRef, useState } from 'react';
 import type { EnemyType } from '../game/entities';
 import { enemyFamilyForSpawn, type EnemyFamilyId } from '../game/enemyRegistry';
@@ -27,9 +28,6 @@ const DOUBLE_TAP_ZOOM_WINDOW_MS = 360;
 const DOUBLE_TAP_ZOOM_DISTANCE_PX = 44;
 let activeRendererRecoveryEpisode: string | null = null;
 
-function roomKey(state: GameState) {
-  return `${state.chapter}:${state.floor}:${state.map.width}x${state.map.height}`;
-}
 
 function uniqueEnemyTypes(types: readonly EnemyType[]) {
   return [...new Set(types)];
@@ -91,10 +89,12 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
   const recoveringRef = useRef(false);
   const recoveryEpisodeRef = useRef<string | null>(null);
   const recoveryReadyTimerRef = useRef<number | null>(null);
+  const recoveryNeedsPortraitPaintRef = useRef(false);
+  const recoveryAttemptsRef = useRef(0);
   const handledLostCanvasesRef = useRef(new WeakSet<HTMLCanvasElement>());
   const [renderState, setRenderState] = useState(gameState);
   const [rendererGeneration, setRendererGeneration] = useState(0);
-  const liveRoomKey = roomKey(gameState);
+  const liveRoomKey = runRoomPaintKey(gameState);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -178,7 +178,7 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
           ]);
           if (cancelled || token !== transitionTokenRef.current) return;
           const latest = latestStateRef.current;
-          if (roomKey(latest) !== liveRoomKey) return;
+          if (runRoomPaintKey(latest) !== liveRoomKey) return;
           renderedRoomKeyRef.current = liveRoomKey;
           setRenderState(latest);
           // GameCanvasKayKit3D owns the only normal room-ready signal. It emits only
@@ -242,28 +242,105 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
 
     let canvas: HTMLCanvasElement | null = null;
     let observer: MutationObserver | null = null;
+    let recoveryPaintObserver: MutationObserver | null = null;
     let recoveryTimer: number | null = null;
+    const stopRecoveryPaintObserver = () => {
+      recoveryPaintObserver?.disconnect();
+      recoveryPaintObserver = null;
+    };
 
     const finishRecoveryWhenCanvasIsBack = () => {
       if (!recoveringRef.current) return;
       const episode = recoveryEpisodeRef.current;
       if (!episode || activeRendererRecoveryEpisode !== episode) return;
       if (recoveryReadyTimerRef.current !== null) window.clearTimeout(recoveryReadyTimerRef.current);
-      recoveryReadyTimerRef.current = window.setTimeout(() => {
-        if (activeRendererRecoveryEpisode !== episode || recoveryEpisodeRef.current !== episode) return;
+      stopRecoveryPaintObserver();
+      const replacement = canvas;
+      const tryFinish = () => {
+        recoveryReadyTimerRef.current = null;
+        if (activeRendererRecoveryEpisode !== episode || recoveryEpisodeRef.current !== episode || !replacement?.isConnected || canvas !== replacement) {
+          stopRecoveryPaintObserver();
+          return;
+        }
+        const needsPaint = recoveryNeedsPortraitPaintRef.current;
+        const roomHost = replacement.parentElement;
+        const expected = runRoomPaintKey(latestStateRef.current);
+        const replacementGl = needsPaint ? replacement.getContext('webgl2') : null;
+        if (needsPaint && (
+          !replacementGl || replacementGl.isContextLost()
+          || document.documentElement.dataset.dungeonVeilOrientation === 'blocked'
+          || replacement.dataset.runFrameOrientation !== undefined
+          || replacement.width >= replacement.height
+          || roomHost?.dataset.roomPaintReadyKey !== expected
+          || roomHost.dataset.roomPaintExpectedKey !== expected
+        )) {
+          // Native losses during a Solo rotation need the replacement's matching
+          // portrait draw, not just a newly mounted canvas.
+          if (!recoveryPaintObserver && roomHost) {
+            recoveryPaintObserver = new MutationObserver(tryFinish);
+            recoveryPaintObserver.observe(roomHost, { attributes: true, subtree: true, attributeFilter: ['data-room-paint-ready-key', 'data-room-paint-expected-key', 'data-run-frame-orientation', 'width', 'height'] });
+            recoveryPaintObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-dungeon-veil-orientation'] });
+          }
+          return;
+        }
+        stopRecoveryPaintObserver();
+        recoveryNeedsPortraitPaintRef.current = false;
         recoveringRef.current = false;
         recoveryEpisodeRef.current = null;
         activeRendererRecoveryEpisode = null;
         recoveryReadyTimerRef.current = null;
-        window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', { detail: { key: roomKey(latestStateRef.current), floor: latestStateRef.current.floor, recovered: true, owner: 'game-canvas-recovery' } }));
-      }, 900);
+        window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', { detail: {
+          key: expected,
+          floor: latestStateRef.current.floor,
+          recovered: true,
+          owner: 'game-canvas-recovery',
+          ...(needsPaint && isSoloRestartPresentationHeld() ? { restartPaintVerified: true } : {}),
+        } }));
+      };
+      recoveryReadyTimerRef.current = window.setTimeout(tryFinish, 900);
+    };
+
+    const scheduleNativeRemount = (episode: string) => {
+      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
+      recoveryTimer = window.setTimeout(() => {
+        if (activeRendererRecoveryEpisode !== episode || recoveryEpisodeRef.current !== episode) return;
+        let rendererRecoveries = 1;
+        try { rendererRecoveries = (JSON.parse(localStorage.getItem(DIAGNOSTICS_KEY) || '{}').rendererRecoveries || 0) + 1; } catch {}
+        updateDiagnostics('renderer-recovery', { rendererRecoveries });
+        setRendererGeneration(generation => generation + 1);
+      }, 240);
     };
 
     const handleContextLost = (event: Event) => {
       event.preventDefault();
       const lostCanvas = event.currentTarget instanceof HTMLCanvasElement ? event.currentTarget : null;
       if (lostCanvas && (!lostCanvas.isConnected || handledLostCanvasesRef.current.has(lostCanvas))) return;
-      if (recoveringRef.current || activeRendererRecoveryEpisode !== null) return;
+      if (recoveringRef.current || activeRendererRecoveryEpisode !== null) {
+        const episode = recoveryEpisodeRef.current;
+        if (
+          episode && activeRendererRecoveryEpisode === episode
+          && recoveryNeedsPortraitPaintRef.current
+          && lostCanvas === canvas && lostCanvas
+          && recoveryAttemptsRef.current === 0
+        ) {
+          // A replacement may lose context before its first usable portrait
+          // draw. Retry once within the same logical episode, without emitting
+          // extra loss/prepare events or removing the existing watchdog.
+          recoveryAttemptsRef.current = 1;
+          handledLostCanvasesRef.current.add(lostCanvas);
+          if (recoveryReadyTimerRef.current !== null) {
+            window.clearTimeout(recoveryReadyTimerRef.current);
+            recoveryReadyTimerRef.current = null;
+          }
+          stopRecoveryPaintObserver();
+          scheduleNativeRemount(episode);
+        }
+        return;
+      }
+      recoveryAttemptsRef.current = 0;
+      recoveryNeedsPortraitPaintRef.current =
+        document.documentElement.dataset.dungeonVeilRunMode === 'solo'
+        && (lostCanvas?.dataset.runFrameOrientation !== undefined || isSoloRestartPresentationHeld());
       if (lostCanvas) handledLostCanvasesRef.current.add(lostCanvas);
       const episode = `${Date.now()}-${Math.random()}`;
       activeRendererRecoveryEpisode = episode;
@@ -275,14 +352,7 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
       window.dispatchEvent(new CustomEvent('dungeon-veil-room-preparing', { detail: { reason: 'webglcontextlost', floor: latestStateRef.current.floor, owner: 'game-canvas-recovery' } }));
       try { sessionStorage.setItem(LOW_GPU_KEY, '1'); } catch {}
       window.dispatchEvent(new CustomEvent('dungeon-veil-renderer-lost', { detail: { webglContextLosses } }));
-      if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
-      recoveryTimer = window.setTimeout(() => {
-        if (activeRendererRecoveryEpisode !== episode || recoveryEpisodeRef.current !== episode) return;
-        let rendererRecoveries = 1;
-        try { rendererRecoveries = (JSON.parse(localStorage.getItem(DIAGNOSTICS_KEY) || '{}').rendererRecoveries || 0) + 1; } catch {}
-        updateDiagnostics('renderer-recovery', { rendererRecoveries });
-        setRendererGeneration(generation => generation + 1);
-      }, 240);
+      scheduleNativeRemount(episode);
     };
 
     const bindCanvas = () => {
@@ -300,6 +370,7 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
 
     return () => {
       observer?.disconnect();
+      stopRecoveryPaintObserver();
       canvas?.removeEventListener('webglcontextlost', handleContextLost);
       if (recoveryTimer !== null) window.clearTimeout(recoveryTimer);
       if (recoveryReadyTimerRef.current !== null) window.clearTimeout(recoveryReadyTimerRef.current);

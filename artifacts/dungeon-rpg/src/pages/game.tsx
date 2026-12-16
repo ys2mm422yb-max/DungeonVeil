@@ -43,6 +43,7 @@ import { createDuoRunContext, createSoloRunContext, isDuoRun, type RunContext } 
 import type { CoopPlayerPresence, CoopRealtimeStatus } from '../game/coopRealtimePresence';
 import { getMyCoopRunCheckpoint } from '../game/coopRunPersistenceOnline';
 import { exitMyDuoAuthorityAttempt } from '../game/duoAuthorityOnline';
+import { isRunPortraitPresentationPending, runRoomPaintKey, setSoloRestartPresentationHold } from '../game/runPortraitPresentation';
 
 const ACTIVE_RUN_SESSION_KEY = 'dungeon-veil-active-run-session';
 const RUN_ENTRY_PRELOAD_ATTEMPTS = 4;
@@ -201,6 +202,12 @@ export default function Game() {
   const settingsReturnRef = useRef<UiState>('main_menu');
   const resumeSessionOnBootRef = useRef(hasActiveRunSession());
   const roomVisualReadyRef = useRef(true);
+  const soloRestartSequenceRef = useRef(0);
+  const pendingSoloRestartKeyRef = useRef<{engine: GameEngine; key: string} | null>(null);
+  const clearPendingSoloRestart = useCallback(() => {
+    pendingSoloRestartKeyRef.current = null;
+    setSoloRestartPresentationHold(false);
+  }, []);
   const [roomPreparing, setRoomPreparing] = useState(false);
   const [startingRun, setStartingRun] = useState(false);
   const [confirmingNewRun, setConfirmingNewRun] = useState(false);
@@ -208,6 +215,12 @@ export default function Game() {
   const [saveData, setSaveData] = useState<SaveData | null>(null);
   const [uiState, setUiState] = useState<UiState>(() => !hasChosen ? 'lang_select' : 'main_menu');
   const [runContext, setRunContext] = useState<RunContext>(() => createSoloRunContext());
+  const runContextRef = useRef(runContext);
+  runContextRef.current = runContext;
+  const isSoloPortraitPending = useCallback(
+    () => !isDuoRun(runContextRef.current) && isRunPortraitPresentationPending(),
+    [],
+  );
   const [activeCoopLobby, setActiveCoopLobby] = useState<CoopLobbySnapshot | null>(null);
   const [remotePlayer, setRemotePlayer] = useState<CoopPlayerPresence | null>(null);
   const [coopStatus, setCoopStatus] = useState<CoopRealtimeStatus>('offline');
@@ -326,9 +339,19 @@ export default function Game() {
     }
 
     let animationId = 0;
+    let portraitWasPending = false;
     const loop = (time: number) => {
-      if (roomVisualReadyRef.current) engine.update(time);
+      const portraitPending = isSoloPortraitPending();
+      if (portraitPending) {
+        if (!portraitWasPending) resetMovement();
+        engine.input.attack = false;
+        engine.input.skill = false;
+        engine.input.dodge = false;
+        engine.input.interact = false;
+      }
+      if (roomVisualReadyRef.current && !portraitPending) engine.update(time);
       else engine.lastTime = time;
+      portraitWasPending = portraitPending;
       animationId = requestAnimationFrame(loop);
     };
     animationId = requestAnimationFrame(loop);
@@ -336,7 +359,7 @@ export default function Game() {
       cancelled = true;
       cancelAnimationFrame(animationId);
     };
-  }, [hasChosen, setSoloPersistence]);
+  }, [hasChosen, isSoloPortraitPending, resetMovement, setSoloPersistence]);
 
   useEffect(() => {
     const handleRendererLost = () => {
@@ -354,9 +377,21 @@ export default function Game() {
     const handleRoomPreparing = () => {
       roomVisualReadyRef.current = false;
       setRoomPreparing(true);
+      if (engineRef.current && !isDuoRun(runContextRef.current)) {
+        engineRef.current.input.dodge = false;
+        engineRef.current.input.attack = false;
+      }
       resetMovement();
     };
-    const handleRoomReady = () => {
+    const handleRoomReady = (event: Event) => {
+      const pendingRestart = pendingSoloRestartKeyRef.current;
+      if (pendingRestart) {
+        const detail = (event as CustomEvent<{key?: string; recovered?: boolean; failed?: boolean; owner?: string; restartPaintVerified?: boolean}>).detail;
+        const currentRestart = engineRef.current === pendingRestart.engine && runRoomPaintKey(pendingRestart.engine.state) === pendingRestart.key;
+        const verifiedRecovery = detail?.owner === 'game-canvas-recovery' && detail.restartPaintVerified === true;
+        if (currentRestart && (detail?.key !== pendingRestart.key || detail.failed || (detail.recovered && !verifiedRecovery))) return;
+        clearPendingSoloRestart();
+      }
       roomVisualReadyRef.current = true;
       setRoomPreparing(false);
       if (engineRef.current) engineRef.current.lastTime = performance.now();
@@ -366,8 +401,9 @@ export default function Game() {
     return () => {
       window.removeEventListener('dungeon-veil-room-preparing', handleRoomPreparing);
       window.removeEventListener('dungeon-veil-room-ready', handleRoomReady);
+      clearPendingSoloRestart();
     };
-  }, [resetMovement]);
+  }, [clearPendingSoloRestart, resetMovement]);
 
   const goSettings = useCallback((returnTo: UiState) => { settingsReturnRef.current = returnTo; setUiState('settings'); }, []);
 
@@ -375,6 +411,7 @@ export default function Game() {
     const name = rememberRunName(sanitizeRunName(requestedName));
     const engine = engineRef.current;
     if (!engine || name.length < 2) return;
+    clearPendingSoloRestart();
     clearTerminalGameState();
     setStartingRun(true);
     setSoloPersistence(engine, true);
@@ -405,7 +442,7 @@ export default function Game() {
     } finally {
       setStartingRun(false);
     }
-  }, [clearTerminalGameState, setSoloPersistence]);
+  }, [clearPendingSoloRestart, clearTerminalGameState, setSoloPersistence]);
 
   const beginDuoRun = useCallback(async (lobby: CoopLobbySnapshot, force = false) => {
     const engine = engineRef.current;
@@ -421,6 +458,7 @@ export default function Game() {
       await preloadRequiredRunRoom(resumeRoom);
       const preferred = await resolvePreferredRunName(saveData);
       const name = sanitizeRunName(preferred || saveData?.playerName) || (language === 'de' ? 'Waldläufer' : 'Ranger');
+      clearPendingSoloRestart();
       setSoloPersistence(engine, false);
       markActiveRun(false);
       document.documentElement.dataset.dungeonVeilRunMode = 'duo';
@@ -450,7 +488,7 @@ export default function Game() {
     } finally {
       setStartingRun(false);
     }
-  }, [clearTerminalGameState, language, runContext, saveData, setSoloPersistence, uiState]);
+  }, [clearPendingSoloRestart, clearTerminalGameState, language, runContext, saveData, setSoloPersistence, uiState]);
 
   const continueNewRunFlow = useCallback(async () => {
     setConfirmingNewRun(false);
@@ -475,6 +513,7 @@ export default function Game() {
     const save = loadGame();
     const engine = engineRef.current;
     if (!save || !engine) return;
+    clearPendingSoloRestart();
     clearTerminalGameState();
     setStartingRun(true);
     setSoloPersistence(engine, true);
@@ -497,7 +536,7 @@ export default function Game() {
         setStartingRun(false);
       }
     })();
-  }, [clearTerminalGameState, setSoloPersistence]);
+  }, [clearPendingSoloRestart, clearTerminalGameState, setSoloPersistence]);
 
   const handleRetry = useCallback(() => {
     const name = sanitizeRunName(engineRef.current?.state.player.playerName || saveData?.playerName) || (language === 'de' ? 'Waldläufer' : 'Ranger');
@@ -512,6 +551,7 @@ export default function Game() {
 
   const handleMainMenu = useCallback(() => {
     const leavingContext = isDuoRun(runContext) ? runContext : null;
+    clearPendingSoloRestart();
     clearTerminalGameState();
     saveCurrentGame();
     resetMovement();
@@ -528,7 +568,7 @@ export default function Game() {
     ]).then(results => {
       for (const result of results) if (result.status === 'rejected') console.error('Duo exit failed', result.reason);
     });
-  }, [clearTerminalGameState, resetMovement, runContext, saveCurrentGame]);
+  }, [clearPendingSoloRestart, clearTerminalGameState, resetMovement, runContext, saveCurrentGame]);
 
   const handleSettingsBack = useCallback(() => {
     const returnTo = settingsReturnRef.current;
@@ -536,9 +576,9 @@ export default function Game() {
     setUiState(returnTo);
   }, []);
   const handleSaveDeleted = useCallback(() => { markActiveRun(false); setSaveData(null); }, []);
-  const handleJoystickMove = useCallback((x: number, y: number) => { touchMoveRef.current = { x, y }; applyMovementInput(); }, [applyMovementInput]);
-  const handleAttack = useCallback(() => { if (engineRef.current) engineRef.current.input.attack = true; }, []);
-  const handleDodge = useCallback(() => { if (engineRef.current) engineRef.current.input.dodge = true; }, []);
+  const handleJoystickMove = useCallback((x: number, y: number) => { if (isSoloPortraitPending()) return; touchMoveRef.current = { x, y }; applyMovementInput(); }, [applyMovementInput, isSoloPortraitPending]);
+  const handleAttack = useCallback(() => { if (engineRef.current && (isDuoRun(runContextRef.current) || (roomVisualReadyRef.current && !isSoloPortraitPending()))) engineRef.current.input.attack = true; }, [isSoloPortraitPending]);
+  const handleDodge = useCallback(() => { if (engineRef.current && (isDuoRun(runContextRef.current) || (roomVisualReadyRef.current && !isSoloPortraitPending()))) engineRef.current.input.dodge = true; }, [isSoloPortraitPending]);
 
   const handlePause = useCallback(() => {
     const engine = engineRef.current;
@@ -561,6 +601,14 @@ export default function Game() {
     const engine = engineRef.current;
     if (!engine || engine.state.status !== 'paused') return;
     resetMovement();
+    if (!isDuoRun(runContextRef.current)) {
+      const { chapter, floor } = engine.state;
+      engine.state.roomRestartPresentation = { chapter, floor, revision: ++soloRestartSequenceRef.current };
+      const key = runRoomPaintKey(engine.state);
+      pendingSoloRestartKeyRef.current = { engine, key };
+      setSoloRestartPresentationHold(true);
+      window.dispatchEvent(new CustomEvent('dungeon-veil-room-preparing', { detail: { key, floor, owner: 'game-solo-restart' } }));
+    }
     engine.restartCurrentRoom();
     setGameState({ ...engine.state });
   }, [resetMovement]);
@@ -584,7 +632,7 @@ export default function Game() {
       return true;
     };
     const keyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
+      if (event.repeat || isSoloPortraitPending()) return;
       if (setMoveKey(event.code, true)) { event.preventDefault(); return; }
       if (event.code === 'Space' || event.code === 'KeyJ') handleAttack();
       else if (event.code === 'ShiftLeft' || event.code === 'ShiftRight' || event.code === 'KeyK') handleDodge();
@@ -600,7 +648,7 @@ export default function Game() {
       window.removeEventListener('blur', resetMovement);
       resetMovement();
     };
-  }, [uiState, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
+  }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
 

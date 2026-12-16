@@ -193,3 +193,82 @@ test('renderer recovery saves and freezes a real Solo run while the transition H
   await waitForPaintedCanvas(page);
   await page.screenshot({ path: `${OUTPUT}/webgl-recovered-hidden-hud-${testInfo.project.name}.png`, fullPage: false });
 });
+
+test('Solo reports renderer recovery only after a live portrait canvas returns', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  await page.route('**/*', r => new URL(r.request().url()).origin === new URL(APP_URL).origin ? r.continue() : r.abort());
+  await startSolo(page);
+  const viewport = page.viewportSize();
+  if (!viewport) throw new Error('Portrait viewport is required');
+  const landscape = { width: viewport.height, height: viewport.width };
+  const hostSelector = '[data-testid="run-three-host"]';
+  await page.setViewportSize(landscape);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilOrientation)).toBe('blocked');
+  const staleLayout = await page.addStyleTag({ content: `${hostSelector}{width:${landscape.width}px!important;height:${landscape.height}px!important}` });
+  const canvas = page.locator(`${hostSelector} canvas`);
+  await expect.poll(() => canvas.evaluate(el => el.width > el.height)).toBe(true);
+  await page.setViewportSize(viewport);
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilOrientation)).toBe('portrait');
+
+  await page.evaluate(selector => {
+    const canvases = [];
+    const snapshots = [];
+    const sample = () => {
+      const host = document.querySelector(selector);
+      const canvas = host?.querySelector('canvas');
+      const gl = canvas?.getContext('webgl2');
+      return {
+        canvasIndex: canvases.indexOf(canvas),
+        connected: Boolean(canvas?.isConnected),
+        live: Boolean(gl && !gl.isContextLost()),
+        portrait: Boolean(canvas?.width && canvas.height > canvas.width),
+        visible: Boolean(canvas && getComputedStyle(canvas).visibility === 'visible'),
+        painted: Boolean(host?.dataset.roomPaintReadyKey
+          && host.dataset.roomPaintReadyKey === host.dataset.roomPaintExpectedKey),
+      };
+    };
+    const lose = () => {
+      const canvas = document.querySelector(selector + ' canvas');
+      const extension = canvas?.getContext('webgl2')?.getExtension('WEBGL_lose_context');
+      if (!extension || canvases.includes(canvas)) throw new Error('Expected a new live WebGL canvas');
+      canvases.push(canvas);
+      const ordinal = canvases.length;
+      canvas.addEventListener('webglcontextlost', () => snapshots.push({ kind: 'physical-loss', ordinal }), { once: true });
+      extension.loseContext();
+    };
+    window.__dvPortraitRecoveryCheck = { sample, snapshots, lose, detached: () => canvases.every(el => !el.isConnected) };
+    window.addEventListener('dungeon-veil-room-ready', event => {
+      snapshots.push({ kind: event.detail?.recovered ? 'recovered' : 'paint-ready', ...sample() });
+    });
+    lose();
+  }, hostSelector);
+  const events = () => page.evaluate(() => window.__dvPortraitRecoveryCheck.snapshots);
+  const finished = async () => (await events()).filter(row => row.kind === 'recovered');
+  await expect.poll(async () => (await events()).some(row => row.kind === 'physical-loss' && row.ordinal === 1)).toBe(true);
+  await expect.poll(() => page.evaluate(() => {
+    const s = window.__dvPortraitRecoveryCheck.sample();
+    return s.connected && s.canvasIndex === -1 && s.live && !s.portrait;
+  }), { timeout: 60_000 }).toBe(true);
+  await page.evaluate(() => window.__dvPortraitRecoveryCheck.lose());
+  await expect.poll(async () => (await events()).some(row => row.kind === 'physical-loss' && row.ordinal === 2)).toBe(true);
+  expect(await finished(), 'No recovery may be reported while layout is still landscape').toEqual([]);
+  await staleLayout.evaluate(el => el.remove());
+  await expect.poll(async () => (await finished()).length, { timeout: 30_000 }).toBe(1);
+  const timeline = await events();
+  await mkdir(OUTPUT, { recursive: true });
+  const chronology = `${OUTPUT}/portrait-recovery-chronology-${testInfo.project.name}.json`;
+  await writeFile(chronology, JSON.stringify(timeline, null, 2));
+  await testInfo.attach('portrait-recovery-chronology', { path: chronology, contentType: 'application/json' });
+  const afterSecondLoss = timeline.slice(timeline.findIndex(row => row.kind === 'physical-loss' && row.ordinal === 2) + 1);
+  for (const ready of afterSecondLoss.filter(row => row.kind !== 'physical-loss')) {
+    expect(ready).toMatchObject({ canvasIndex: -1, connected: true, live: true, portrait: true, visible: true, painted: true });
+  }
+  expect(await page.evaluate(() => window.__dvPortraitRecoveryCheck.detached())).toBe(true);
+  await expect(page.getByTestId('run-room-loading-screen')).toBeHidden({ timeout: 30_000 });
+  await expect(page.getByTestId('run-dash-button')).toBeEnabled();
+  await page.getByTestId('run-dash-button').tap();
+  await expect(page.getByTestId('run-dash-button')).toHaveAttribute('aria-label', /^Dash in/);
+  const screenshot = `${OUTPUT}/portrait-recovered-room-${testInfo.project.name}.png`;
+  await page.screenshot({ path: screenshot, scale: 'css' });
+  await testInfo.attach('portrait-recovered-room', { path: screenshot, contentType: 'image/png' });
+});

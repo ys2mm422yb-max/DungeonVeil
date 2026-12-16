@@ -137,3 +137,153 @@ test('a failed atomic build cannot resume hazards before a successful retry', as
   await mkdir(OUTPUT, { recursive: true });
   await page.screenshot({ path: `${OUTPUT}/failed-build-guard-room-13-${testInfo.project.name}.png`, fullPage: false });
 });
+
+test('Solo same-room restarts paint fresh actors before releasing Dash', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('dungeon-veil-language', 'de');
+    localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
+    sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
+    window.__dvSoloRestartEvidence = [];
+    for (const type of ['dungeon-veil-room-preparing', 'dungeon-veil-room-ready']) {
+      window.addEventListener(type, event => {
+        if (typeof event.detail?.key !== 'string') return;
+        const host = document.querySelector('[data-testid="run-three-host"]');
+        window.__dvSoloRestartEvidence.push({
+          type, key: event.detail.key, failed: Boolean(event.detail.failed),
+          recovered: Boolean(event.detail.recovered), at: performance.now(),
+          paintKey: host?.getAttribute('data-room-paint-ready-key') ?? null,
+          livingIds: window.__dungeonVeilRuntimeEvidence?.snapshot()?.livingEnemyPositions.map(enemy => enemy.id) ?? [],
+        });
+      });
+    }
+  });
+  await page.goto(APP_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await page.getByRole('button', { name: /Spielen|Play/i }).first().tap();
+  await page.getByRole('button', { name: /Solo-Run|Solo Run/i }).first().tap();
+  await page.getByRole('textbox').first().fill('Solo restart paint');
+  await page.getByTestId('run-name-confirm').tap();
+  const host = page.getByTestId('run-three-host');
+  const dash = page.getByTestId('run-dash-button');
+  await waitForRoomReady(page, 1);
+  await waitForPaintedCanvas(page);
+  await expect(host).toHaveAttribute('data-room-paint-ready-key', /^1:1:[0-9]+x[0-9]+$/, { timeout: 60_000 });
+  const seedKey = await host.getAttribute('data-room-paint-ready-key');
+  await expect(page.getByTestId('run-room-loading-screen')).toBeHidden();
+  const readyEvents = key => page.evaluate(expected => window.__dvSoloRestartEvidence.filter(
+    event => event.key === expected && event.type.endsWith('ready') && !event.failed && !event.recovered,
+  ), key);
+  // Capture the roster at paint release, not after screenshot readiness:
+  // normal combat is live by then and may already have cleared Room 1.
+  const baseline = (await readyEvents(seedKey)).find(event => event.livingIds.length > 0);
+  expect(baseline, 'Initial healthy paint must have a living roster').toBeTruthy();
+  let before = baseline.livingIds;
+
+  await mkdir(OUTPUT, { recursive: true });
+  for (const generation of [1, 2]) {
+    const key = `${seedKey}:restart-${generation}`;
+    if (generation === 2) {
+      // Isolate this input from the genuine Dash used after the first restart.
+      await expect(dash).toHaveAttribute('aria-label', /Dash bereit/i);
+      await page.evaluate(currentKey => {
+        const surface = document.querySelector('[data-testid="run-three-host"]');
+        if (!(surface instanceof HTMLElement)) throw new Error('Expected the live room host');
+        const oldKey = surface.dataset.roomPaintReadyKey;
+        if (!oldKey || oldKey === currentKey) throw new Error('Expected the previous painted generation');
+        const proof = { oldKey, captured: false, taps: [], cooldownLabels: [] };
+        const watch = new MutationObserver(() => {
+          if (surface.dataset.roomPaintExpectedKey === currentKey) {
+            proof.captured = true;
+            surface.dataset.roomPaintExpectedKey = oldKey;
+          }
+        });
+        watch.observe(surface, { attributes: true, attributeFilter: ['data-room-paint-expected-key'] });
+        const cooldownWatch = new MutationObserver(() => {
+          const label = document.querySelector('[data-testid="run-dash-button"]')?.getAttribute('aria-label');
+          if (label?.startsWith('Dash in')) proof.cooldownLabels.push(label);
+        });
+        const dashButton = document.querySelector('[data-testid="run-dash-button"]');
+        if (!(dashButton instanceof HTMLButtonElement)) throw new Error('Expected the normal Dash control');
+        cooldownWatch.observe(dashButton, { attributes: true, attributeFilter: ['aria-label'] });
+        const recordTap = e => {
+          if (e.target instanceof Element && e.target.closest('[data-testid="run-dash-button"]')) {
+            proof.taps.push({ trusted: e.isTrusted, expected: surface.dataset.roomPaintExpectedKey, paint: surface.dataset.roomPaintReadyKey ?? null });
+          }
+        };
+        window.addEventListener('pointerdown', recordTap, true);
+        window.__dvStaleRestartPaint = {
+          proof,
+          release() { watch.disconnect(); surface.dataset.roomPaintExpectedKey = currentKey; },
+          finish() { cooldownWatch.disconnect(); window.removeEventListener('pointerdown', recordTap, true); return proof; },
+        };
+      }, key);
+    }
+    await page.getByTestId('run-pause-control').tap();
+    const restart = page.getByRole('button', { name: /RAUM NEU STARTEN|RESTART ROOM/i });
+    await expect(restart).toBeVisible();
+    const box = await restart.boundingBox();
+    expect(box, 'Restart must have a visible touch target').toBeTruthy();
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await restart.tap();
+    // Use the physical center as a player would for the second touch; the
+    // animated :active state can otherwise consume the 2.2s confirmation window
+    // during the second locator actionability wait on slower portrait profiles.
+    const armed = await page.evaluate(({ x, y }) => {
+      const button = document.elementFromPoint(x, y)?.closest('button');
+      return button?.textContent?.trim() ?? '';
+    }, point);
+    expect(armed, 'The same touch coordinate must still hit the armed confirmation').toMatch(/NOCHMAL TIPPEN ZUM BESTÄTIGEN|TAP AGAIN TO CONFIRM/i);
+    await page.touchscreen.tap(point.x, point.y);
+    if (generation === 2) {
+      const previousKey = `${seedKey}:restart-1`;
+      await expect.poll(() => page.evaluate(() => window.__dvStaleRestartPaint.proof.captured)).toBe(true);
+      await expect(host).toHaveAttribute('data-room-paint-expected-key', previousKey);
+      await expect(host).not.toHaveAttribute('data-room-paint-ready-key', key);
+      expect(await readyEvents(key)).toEqual([]);
+      // The visible built-in HUD remains the input path. No untrusted event,
+      // scripting shortcuts, or CSS change makes the control clickable.
+      await expect(dash).toBeEnabled();
+      await dash.tap();
+      const probe = await page.evaluate(() => window.__dvStaleRestartPaint.proof);
+      expect(probe.taps).toEqual([{ trusted: true, expected: previousKey, paint: null }]);
+      expect(probe.cooldownLabels).toEqual([]);
+      expect(await readyEvents(key)).toEqual([]);
+      await page.screenshot({ path: `${OUTPUT}/solo-early-dash-stale-paint-${testInfo.project.name}.png`, fullPage: false });
+      await page.evaluate(() => window.__dvStaleRestartPaint.release());
+    }
+    await expect(host).toHaveAttribute('data-room-paint-ready-key', key, { timeout: 60_000 });
+    await expect(page.getByTestId('run-room-loading-screen')).toBeHidden();
+    if (generation === 2) {
+      await page.evaluate(() => new Promise(resolve => {
+        let frames = 0;
+        const next = () => ++frames < 4 ? requestAnimationFrame(next) : resolve(undefined);
+        requestAnimationFrame(next);
+      }));
+      const proof = await page.evaluate(() => window.__dvStaleRestartPaint.finish());
+      await testInfo.attach('trusted-early-dash-after-stale-paint', { body: JSON.stringify(proof), contentType: 'application/json' });
+      expect(proof.cooldownLabels, 'No early Dash may play after matching current paint').toEqual([]);
+      expect(proof.taps).toHaveLength(1);
+      await expect(dash).toHaveAttribute('aria-label', /Dash bereit/i);
+    }
+    const events = await page.evaluate(expected => window.__dvSoloRestartEvidence.filter(event => event.key === expected), key);
+    const preparing = events.find(event => event.type.endsWith('preparing'));
+    const ready = await readyEvents(key);
+    expect(preparing, JSON.stringify(events)).toBeTruthy();
+    expect(preparing.paintKey, JSON.stringify(events)).not.toBe(key);
+    expect(ready, JSON.stringify(events)).toHaveLength(1);
+    expect(ready[0].at).toBeGreaterThan(preparing.at);
+    expect(ready[0].paintKey, JSON.stringify(events)).toBe(key);
+    const after = ready[0].livingIds;
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every(id => !before.includes(id))).toBe(true);
+    await expect(dash).toHaveAttribute('aria-label', /Dash bereit/i);
+    await dash.tap();
+    await expect(dash).toHaveAttribute('aria-label', /^Dash in/);
+    await page.screenshot({ path: `${OUTPUT}/solo-restart-${generation}-${testInfo.project.name}.png`, fullPage: false });
+    before = after;
+  }
+  expect(errors).toEqual([]);
+});
