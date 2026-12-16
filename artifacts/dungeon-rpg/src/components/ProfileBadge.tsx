@@ -20,7 +20,7 @@ export function ProfileBadge({ profile, playerName, rank, language, onOpen }: Pr
     type="button"
     aria-label={language === 'de' ? 'Profil öffnen' : 'Open profile'}
     onClick={event => { event.preventDefault(); event.stopPropagation(); onOpen(); }}
-    className="absolute left-3 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-30 flex h-[60px] w-[min(43vw,160px)] items-center gap-2 rounded-[15px] border px-2 py-1.5 text-left shadow-[0_7px_18px_rgba(0,0,0,.38)] active:scale-[.97]"
+    className="dv-menu-top-anchor absolute left-3 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-30 flex h-[60px] w-[min(43vw,160px)] items-center gap-2 rounded-[15px] border px-2 py-1.5 text-left shadow-[0_7px_18px_rgba(0,0,0,.38)] active:scale-[.97]"
     style={{ background: card.background, borderColor: `${card.border}9c`, boxShadow: `0 7px 18px rgba(0,0,0,.38),0 0 10px ${card.glow}` }}
     data-testid="main-menu-profile-badge"
   >

@@ -15,6 +15,7 @@ import { PLAYER_NAME_CHANGE_EVENT } from '../../game/playerNameChange';
 import { MainMenuDungeonScene } from '../MainMenuDungeonScene';
 import { MainMenuUpdateGate } from '../MainMenuUpdateGate';
 import { StandaloneDisplayDiagnostic } from '../StandaloneDisplayDiagnostic';
+import './standaloneMenuHeaderPreview.css';
 import { DailyQuestPanel } from '../DailyQuestPanel';
 import { OnlinePanel } from '../OnlinePanel';
 import { GuildSocialPanel } from '../GuildSocialPanel';
@@ -120,6 +121,11 @@ export function MainMenuScreen(props: Props) {
   const [retention, setRetention] = useState<RetentionProfile>(loadRetentionProfile);
   const [profile, setProfile] = useState<PlayerProfileProgress>(loadPlayerProfile);
   const [overlay, setOverlay] = useState<Overlay>(null);
+  const [headerPreview, setHeaderPreview] = useState(false);
+  const toggleHeaderPreview = () => {
+    setHeaderPreview(active => !active);
+    setOverlay(null);
+  };
   const [mailUnread, setMailUnread] = useState(() => qaMode ? FILLED_MAILBOX_QA.filter(message => !message.read_at).length : 0);
   const [, setSaveRevision] = useState(0);
   const currentSaveData = loadGame() ?? props.saveData;
@@ -228,7 +234,7 @@ export function MainMenuScreen(props: Props) {
       {action(t.settings, '', 'settings', () => { setOverlay(null); props.onSettings(); }, 'dark')}
       {action(t.credits, '', 'book', () => { setOverlay(null); props.onCredits(); }, 'dark')}
     </div>
-    <StandaloneDisplayDiagnostic language={language} />
+    <StandaloneDisplayDiagnostic language={language} headerPreview={headerPreview} onToggleHeaderPreview={toggleHeaderPreview} />
   </div>;
 
   const shopMenu = <div data-testid="main-menu-shop-panel" className="rounded-3xl border border-violet-200/18 bg-[linear-gradient(145deg,rgba(28,20,39,.985),rgba(10,8,14,.995))] p-3 shadow-[0_24px_70px_rgba(0,0,0,.68)] backdrop-blur-2xl">
@@ -247,14 +253,14 @@ export function MainMenuScreen(props: Props) {
     </div>
   </div>;
 
-  return <div className="absolute inset-0 z-50 select-none overflow-hidden bg-[#050308] text-white">
+  return <div data-dv-menu-header-preview={headerPreview ? "true" : undefined} className="absolute inset-0 z-50 select-none overflow-hidden bg-[#050308] text-white">
     {overlay !== 'worldBoss' && <MainMenuDungeonScene />}
     <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_49%,rgba(126,54,216,.15),transparent_38%),linear-gradient(to_bottom,rgba(2,1,5,.4),rgba(4,2,7,.02)_42%,rgba(5,3,8,.18)_74%,#050307_96%)]" />
     <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/66 to-transparent" />
     <MainMenuUpdateGate language={language} />
 
     <ProfileBadge profile={profile} playerName={profileName} rank={meta.rank} language={language} onOpen={() => setOverlay('profile')} />
-    <div className="absolute right-3 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-30 flex items-start gap-1.5">
+    <div className="dv-menu-top-anchor absolute right-3 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-30 flex items-start gap-1.5">
       <div className="space-y-1">
         <button data-testid="main-menu-dust-button" type="button" aria-label={language === 'de' ? 'Schleierstaub-Shop öffnen' : 'Open Veil Dust shop'} aria-expanded={overlay === 'shop'} onClick={event => { event.preventDefault(); event.stopPropagation(); setOverlay(current => current === 'shop' ? null : 'shop'); }} className={`flex h-7 min-w-[92px] items-center rounded-[11px] border px-2 text-[9px] font-black active:scale-95 ${overlay === 'shop' ? 'border-violet-200/30 bg-[#181022]/96 text-violet-50' : 'border-violet-300/14 bg-[#09070d]/96 text-white/72'}`}><MenuIcon name="dust" className="mr-1.5 h-3.5 w-3.5 text-violet-400" /><span className="flex-1 text-left">{dust}</span><span className="text-sm text-white/32">＋</span></button>
         <button data-testid="main-menu-gold-button" type="button" aria-label={language === 'de' ? 'Gold-Shop öffnen' : 'Open Gold shop'} aria-expanded={overlay === 'shop'} onClick={event => { event.preventDefault(); event.stopPropagation(); setOverlay(current => current === 'shop' ? null : 'shop'); }} className={`flex h-7 min-w-[92px] items-center rounded-[11px] border px-2 text-[9px] font-black active:scale-95 ${overlay === 'shop' ? 'border-amber-200/30 bg-[#21170c]/96 text-amber-50' : 'border-amber-200/12 bg-[#09070d]/96 text-white/72'}`}><MenuIcon name="coin" className="mr-1.5 h-3.5 w-3.5 text-amber-400" /><span className="flex-1 text-left">{gold}</span><span className="text-sm text-white/32">＋</span></button>
@@ -263,14 +269,14 @@ export function MainMenuScreen(props: Props) {
     </div>
 
     <div className="relative z-10 flex h-full min-h-0 flex-col pb-[max(8px,calc(env(safe-area-inset-bottom)+2px))] pt-[max(16px,calc(env(safe-area-inset-top)+5px))]">
-      <header className="mt-[78px] shrink-0 px-5 text-center sm:mt-[70px]"><div className="mx-auto flex max-w-sm items-center gap-2.5"><span className="h-px flex-1 bg-gradient-to-r from-transparent to-amber-200/28"/><span className="h-2.5 w-2.5 rotate-45 border border-violet-300/65 bg-violet-600 shadow-[0_0_14px_rgba(139,92,246,.8)]"/><span className="h-px flex-1 bg-gradient-to-l from-transparent to-amber-200/28"/></div><h1 className="mt-1 bg-gradient-to-b from-[#fff0c9] via-[#d7a85e] to-[#875022] bg-clip-text font-serif text-[clamp(1.9rem,8.2vw,2.75rem)] font-black leading-[.92] tracking-[.02em] text-transparent drop-shadow-[0_5px_18px_rgba(0,0,0,.55)]">DUNGEON VEIL</h1><p className="mt-1 text-[6.5px] uppercase tracking-[.22em] text-amber-50/38">{t.subtitle}</p></header>
-      <div data-testid="main-menu-scene-focus" className="relative min-h-[300px] flex-1" />
+      <header className="dv-menu-title mt-[78px] shrink-0 px-5 text-center sm:mt-[70px]"><div className="mx-auto flex max-w-sm items-center gap-2.5"><span className="h-px flex-1 bg-gradient-to-r from-transparent to-amber-200/28"/><span className="h-2.5 w-2.5 rotate-45 border border-violet-300/65 bg-violet-600 shadow-[0_0_14px_rgba(139,92,246,.8)]"/><span className="h-px flex-1 bg-gradient-to-l from-transparent to-amber-200/28"/></div><h1 className="mt-1 bg-gradient-to-b from-[#fff0c9] via-[#d7a85e] to-[#875022] bg-clip-text font-serif text-[clamp(1.9rem,8.2vw,2.75rem)] font-black leading-[.92] tracking-[.02em] text-transparent drop-shadow-[0_5px_18px_rgba(0,0,0,.55)]">DUNGEON VEIL</h1><p className="mt-1 text-[6.5px] uppercase tracking-[.22em] text-amber-50/38">{t.subtitle}</p></header>
+      <div data-testid="main-menu-scene-focus" className="dv-menu-scene-spacer relative min-h-[300px] flex-1" />
       <div data-testid="main-menu-control-stack" className="relative z-20 shrink-0"><VillageNpcHub language={language} dailyProgress={`${retention.daily.claimed.length}/3`} mailUnread={mailUnread} onQuests={() => setOverlay('daily')} onMailbox={() => setOverlay('mailbox')} onFriends={() => setOverlay('friends')} onGuild={() => setOverlay('guild')} /><div className="mx-auto mt-1.5 grid w-full max-w-md grid-cols-2 gap-1.5 px-4">{action(t.continueGame, continueText, 'portal', props.onContinue, currentSaveData ? 'gold' : 'dark', !currentSaveData)}{action(language === 'de' ? 'Spielen' : 'Play', 'SOLO · DUO · BOSS', 'swords', () => setOverlay('play'), currentSaveData ? 'dark' : 'gold')}<div data-testid="main-menu-equipment-navigation">{action(language === 'de' ? 'Ausrüstung' : 'Equipment', language === 'de' ? 'BOGEN · RÜSTUNG' : 'BOW · ARMOR', 'bag', props.onVeilChamber, 'violet')}</div>{action(language === 'de' ? 'Kodex' : 'Codex', language === 'de' ? 'BESTIEN · RELIKTE' : 'BEASTS · RELICS', 'book', props.onCodex, 'blue')}</div></div>
     </div>
 
     {overlay === 'profile' && <PlayerProfilePanel profile={profile} saveData={currentSaveData} meta={meta} retention={retention} language={language} onProfileChange={setProfile} onClose={() => setOverlay(null)} />}
 
-    {(overlay === 'shop' || overlay === 'options') && <div data-testid="main-menu-top-overlay-backdrop" className="absolute inset-0 z-40 bg-black/35" onClick={() => setOverlay(null)}><div className="absolute right-3 top-[max(76px,calc(env(safe-area-inset-top)+70px))] w-[min(330px,calc(100vw-24px))]" onClick={event => event.stopPropagation()}>{overlay === 'shop' ? shopMenu : optionsMenu}</div></div>}
+    {(overlay === 'shop' || overlay === 'options') && <div data-testid="main-menu-top-overlay-backdrop" className="absolute inset-0 z-40 bg-black/35" onClick={() => setOverlay(null)}><div className="dv-menu-top-panel absolute right-3 top-[max(76px,calc(env(safe-area-inset-top)+70px))] w-[min(330px,calc(100vw-24px))]" onClick={event => event.stopPropagation()}>{overlay === 'shop' ? shopMenu : optionsMenu}</div></div>}
 
     {overlay && overlay !== 'profile' && overlay !== 'shop' && overlay !== 'options' && <div className="absolute inset-0 z-40 flex items-center justify-center bg-[#06070b]/78 px-3 py-[max(12px,env(safe-area-inset-top))] backdrop-blur-md md:px-6" onClick={() => setOverlay(null)}><div className="w-full max-w-sm" onClick={event => event.stopPropagation()}>
       {overlay === 'daily' && <DailyQuestPanel defaultOpen />}

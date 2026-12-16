@@ -491,3 +491,105 @@ test('Block 20 installed iPhone menu preserves portrait and touch through lifecy
   }
 });
 
+
+test('Block 20 upper-menu comparison is reversible and isolated to tall installed phones', async ({ page, browserName }, testInfo) => {
+  const phoneWebKit = browserName === 'webkit' && page.viewportSize().width < 600;
+  if (phoneWebKit) await page.setViewportSize({ width: 390, height: 844 });
+  const size = page.viewportSize();
+  const runtimeIssues = attachRuntimeMonitor(page);
+  await seedBlock20State(page);
+  await page.addInitScript(installed => {
+    Object.defineProperty(navigator, 'standalone', {
+      configurable: true, get: () => installed && !window.__dvOrdinarySafari,
+    });
+  }, browserName === 'webkit');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+  const locate = id => page.getByTestId('main-menu-' + id);
+  const title = page.locator('header h1').filter({ hasText: 'DUNGEON VEIL' });
+  const profile = locate('profile-badge');
+  const settings = locate('settings-button');
+  const dust = locate('dust-button');
+  const gold = locate('gold-button');
+  const stack = locate('control-stack');
+  const rect = async locator => {
+    await expect(locator).toBeVisible();
+    return locator.boundingBox();
+  };
+  const geometry = async () => {
+    await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+    return Promise.all([profile, settings, dust, gold, title, stack, page.locator('#root')].map(rect));
+  };
+  const openOptions = async () => {
+    await assertCenterHitTarget(settings, 'settings');
+    await settings.tap();
+    await expect(locate('options-panel')).toBeVisible();
+  };
+  const closeOptions = () => page.getByRole('button', { name: 'Optionsmenü schließen' }).tap();
+  const openDiagnostic = () => page.getByTestId('standalone-display-diagnostic-toggle').tap();
+  const preview = page.getByTestId('standalone-display-header-preview');
+  const before = await geometry();
+  await openOptions();
+  if (browserName === 'webkit') await openDiagnostic();
+  if (!phoneWebKit) {
+    await expect(preview).toBeHidden();
+    await closeOptions();
+    expect(await geometry()).toEqual(before);
+    expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
+    return;
+  }
+  await expect(preview).toHaveAttribute('aria-pressed', 'false');
+  await preview.tap();
+  await expect(locate('options-panel')).toBeHidden();
+  const after = await geometry();
+  for (let i = 0; i < 4; i++) {
+    expect(after[i]).toEqual({ ...before[i], y: before[i].y + 33 });
+  }
+  expect(after[4].y - (after[0].y + after[0].height)).toBeGreaterThanOrEqual(8);
+  expect(after.slice(5)).toEqual(before.slice(5));
+  await assertNoHorizontalOverflow(page);
+  await capture(page, 'standalone-header-comparison-shifted', testInfo.project.name);
+
+  for (const [locator, panelId, closeName] of [
+    [profile, 'player-profile-panel', 'Profil schließen'],
+    [dust, 'main-menu-shop-panel', 'Shop schließen'],
+    [gold, 'main-menu-shop-panel', 'Shop schließen'],
+  ]) {
+    await assertCenterHitTarget(locator, panelId);
+    await locator.tap();
+    await expect(page.getByTestId(panelId)).toBeVisible();
+    await page.getByRole('button', { name: closeName }).tap();
+  }
+  await page.setViewportSize({ width: size.width, height: 730 });
+  expect((await rect(profile)).y).toBe(before[0].y);
+  await openOptions();
+  await openDiagnostic();
+  await expect(preview).toBeHidden();
+  await closeOptions();
+  await page.setViewportSize({ width: size.height, height: size.width });
+  await expect(page.getByTestId('portrait-orientation-blocker')).toBeVisible();
+  await page.setViewportSize(size);
+  await expect(page.getByTestId('portrait-orientation-blocker')).toBeHidden();
+  expect(await geometry()).toEqual(after);
+
+  await openOptions();
+  await openDiagnostic();
+  await expect(preview).toHaveAttribute('aria-pressed', 'true');
+  await preview.tap();
+  expect(await geometry()).toEqual(before);
+  await capture(page, 'standalone-header-comparison-original', testInfo.project.name);
+
+  await openOptions();
+  await openDiagnostic();
+  await preview.tap();
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  expect(await geometry()).toEqual(before);
+
+  await page.evaluate(() => { window.__dvOrdinarySafari = true; });
+  await openOptions();
+  await expect(page.getByTestId('standalone-display-diagnostic-toggle')).toBeHidden();
+  await expect(preview).toBeHidden();
+  await closeOptions();
+  expect(await geometry()).toEqual(before);
+  expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
+});
