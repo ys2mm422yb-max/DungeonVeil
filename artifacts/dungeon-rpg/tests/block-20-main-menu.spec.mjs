@@ -401,7 +401,7 @@ test('Block 20 recovers one live canvas after WebGL loss and keeps reduced-motio
 });
 
 
-test('Block 20 installed iPhone menu preserves portrait and touch through lifecycle', async ({ page, browserName }) => {
+test('Block 20 installed iPhone menu preserves portrait and touch through lifecycle', async ({ page, browserName }, testInfo) => {
   test.skip(browserName !== 'webkit' || (page.viewportSize()?.width ?? 0) >= 600,
     'iPhone WebKit installed-mode contract (not a native compositor test)');
   test.setTimeout(300_000);
@@ -463,6 +463,20 @@ test('Block 20 installed iPhone menu preserves portrait and touch through lifecy
     await assertCenterHitTarget(button, buttonId);
     await button.tap();
     await expect(page.getByTestId(panelId)).toBeVisible();
+    if (panelId === 'main-menu-options-panel') {
+      const toggle = page.getByTestId('standalone-display-diagnostic-toggle');
+      const report = page.getByTestId('standalone-display-diagnostic-values');
+      await expect(report).toBeHidden();
+      await toggle.tap();
+      const heights = await page.evaluate(() => [window.innerHeight, window.visualViewport?.height, document.documentElement.clientHeight]
+        .map(height => height === undefined ? '–' : Math.round(height * 10) / 10).join(' / '));
+      await expect(report).toContainText('Innen / Sichtbar / Dokument ' + heights);
+      await expect(report).toContainText(/Bundle index-[a-z0-9_-]+\.js · DPR [0-9.]+/i);
+      await expect(report).toContainText('Keine Daten werden gesendet.');
+      await capture(page, 'standalone-display-diagnostic', testInfo.project.name);
+      await toggle.tap();
+      await expect(report).toBeHidden();
+    }
     await page.getByRole('button', { name: closeName }).tap();
     await expect(page.getByTestId(panelId)).toHaveCount(0);
   }
