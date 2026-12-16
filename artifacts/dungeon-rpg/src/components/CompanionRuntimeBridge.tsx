@@ -1,4 +1,4 @@
-import { isRunPortraitPresentationPending, isSoloRestartPresentationHeld } from '../game/runPortraitPresentation';
+import { isSoloEntryPresentationHeld, isRunPortraitPresentationPending, isSoloRestartPresentationHeld } from '../game/runPortraitPresentation';
 import { useEffect, useRef, useState } from 'react';
 import type { GameState } from '../game/runEngine';
 import { getMyCoopLobby } from '../game/coopLobbyOnline';
@@ -324,7 +324,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       const target = nearestEnemy(state);
       const previousCombatTarget = recentCombatTargetRef.current;
 
-      const portraitPending = modeRef.current === 'solo' && (isRunPortraitPresentationPending() || isSoloRestartPresentationHeld());
+      const portraitPending = modeRef.current === 'solo' && (isRunPortraitPresentationPending() || isSoloRestartPresentationHeld() || isSoloEntryPresentationHeld());
       const frozen = runtimeFrozenRef.current || portraitPending;
       if (markerRef.current && markerRef.current.dataset.runtimeFrozen !== String(frozen)) {
         markerRef.current.dataset.runtimeFrozen = String(frozen);

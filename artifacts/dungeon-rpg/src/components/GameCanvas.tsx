@@ -1,4 +1,4 @@
-import { isSoloRestartPresentationHeld, runRoomPaintKey } from '../game/runPortraitPresentation';
+import { isSoloEntryPresentationHeld, SOLO_ENTRY_REARM_EVENT, isSoloRestartPresentationHeld, runRoomPaintKey } from '../game/runPortraitPresentation';
 import React, { useEffect, useRef, useState } from 'react';
 import type { EnemyType } from '../game/entities';
 import { enemyFamilyForSpawn, type EnemyFamilyId } from '../game/enemyRegistry';
@@ -340,7 +340,7 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
       recoveryAttemptsRef.current = 0;
       recoveryNeedsPortraitPaintRef.current =
         document.documentElement.dataset.dungeonVeilRunMode === 'solo'
-        && (lostCanvas?.dataset.runFrameOrientation !== undefined || isSoloRestartPresentationHeld());
+        && (lostCanvas?.dataset.runFrameOrientation !== undefined || isSoloRestartPresentationHeld() || isSoloEntryPresentationHeld());
       if (lostCanvas) handledLostCanvasesRef.current.add(lostCanvas);
       const episode = `${Date.now()}-${Math.random()}`;
       activeRendererRecoveryEpisode = episode;
@@ -364,11 +364,18 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
       if (canvas) finishRecoveryWhenCanvasIsBack();
     };
 
+    const rearmSoloEntry = () => {
+      if (!isSoloEntryPresentationHeld() || recoveringRef.current) return;
+      // The watchdog cannot certify the pre-loss canvas's cached paint.
+      setRendererGeneration(generation => generation + 1);
+    };
+    window.addEventListener(SOLO_ENTRY_REARM_EVENT, rearmSoloEntry);
     bindCanvas();
     observer = new MutationObserver(bindCanvas);
     observer.observe(host, { childList: true, subtree: true });
 
     return () => {
+      window.removeEventListener(SOLO_ENTRY_REARM_EVENT, rearmSoloEntry);
       observer?.disconnect();
       stopRecoveryPaintObserver();
       canvas?.removeEventListener('webglcontextlost', handleContextLost);

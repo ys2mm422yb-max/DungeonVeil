@@ -36,3 +36,15 @@ export function setSoloRestartPresentationHold(pending: boolean): void {
 export function isSoloRestartPresentationHeld(): boolean {
   return soloRestartPresentationHold;
 }
+
+// Starting Solo is a different lifecycle from restarting the current room.
+let soloEntryPresentationHold = false;
+export const SOLO_ENTRY_REARM_EVENT = 'dungeon-veil-solo-entry-renderer-rearm';
+
+export function setSoloEntryPresentationHold(pending: boolean): void {
+  soloEntryPresentationHold = pending;
+}
+
+export function isSoloEntryPresentationHeld(): boolean {
+  return soloEntryPresentationHold;
+}
