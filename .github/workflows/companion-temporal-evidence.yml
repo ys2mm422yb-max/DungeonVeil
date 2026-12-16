@@ -24,7 +24,7 @@ env:
 
 jobs:
   critical-support-temporal-evidence:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.browser == 'webkit' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
@@ -59,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}${{ matrix.browser == 'webkit' && '-ubuntu24.04' || '' }}
       - name: Install browser system dependencies
         run: .github/scripts/install-playwright-deps-bounded.sh "${{ matrix.browser }}"
       - name: Install browser engine

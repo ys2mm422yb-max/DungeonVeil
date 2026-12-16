@@ -745,6 +745,12 @@ test('companions are found and upgraded before a run, then remain fixed with art
   const scene = page.getByTestId('run-companion-scene');
   await expect(chip).toHaveCount(0);
   await waitForStableRoom(page);
+  // Auto-attacks can clear the starter room between the engine snapshot and
+  // the HUD assertion. Seed the same durable live fixture used below for
+  // feedback capture, before asserting that we have a live target.
+  const initialCombatRoom = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence?.loadRoom(1, 'solo') ?? null);
+  expect(Number(initialCombatRoom?.livingEnemies || 0)).toBeGreaterThan(0);
+  await waitForStableRoom(page);
   await prepareLivePlayerAttackLine(page);
   const basicEvidenceBoundary = await page.evaluate(() => performance.now());
   const basicCapturePromise = captureLiveCompanionFeedbackEvidence(page, {

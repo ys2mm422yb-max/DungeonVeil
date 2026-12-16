@@ -399,3 +399,81 @@ test('Block 20 recovers one live canvas after WebGL loss and keeps reduced-motio
 
   expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
 });
+
+
+test('Block 20 installed iPhone menu preserves portrait and touch through lifecycle', async ({ page, browserName }) => {
+  test.skip(browserName !== 'webkit' || (page.viewportSize()?.width ?? 0) >= 600,
+    'iPhone WebKit installed-mode contract (not a native compositor test)');
+  test.setTimeout(300_000);
+  const runtimeIssues = attachRuntimeMonitor(page);
+  await seedBlock20State(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { configurable: true, value: true });
+    const calls = [];
+    Object.defineProperty(window, '__dvTestPortraitLocks', { value: calls });
+    const orientation = new EventTarget();
+    Object.defineProperty(screen, 'orientation', { configurable: true, value: orientation });
+    Object.defineProperty(orientation, 'lock', {
+      configurable: true,
+      async value(mode) {
+        calls.push(mode);
+        if (mode === 'portrait-primary') throw new DOMException('Test fallback', 'NotSupportedError');
+      },
+    });
+  });
+  const assertLockCalls = async expected => {
+    await expect.poll(() => page.evaluate(() => window.__dvTestPortraitLocks)).toEqual(expected);
+  };
+  const entry = await gotoInstalledEntry();
+  await expect(page.locator('meta[name="apple-mobile-web-app-status-bar-style"][content="black-translucent" i]')).toHaveCount(0);
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute('content', /viewport-fit=cover/);
+  await expect(page.locator('link[rel="manifest"]')).toHaveCount(1);
+  expect(entry.ok()).toBe(true);
+  const lockSequence = ['portrait-primary', 'portrait'];
+  await assertLockCalls(lockSequence);
+  // Deterministic simulation of the browser foreground event, not real OS suspend.
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await assertLockCalls([...lockSequence, ...lockSequence]);
+
+  const portrait = page.viewportSize();
+  await page.setViewportSize({ width: portrait.height, height: portrait.width });
+  await expect(page.getByTestId('portrait-orientation-blocker')).toBeVisible();
+  await expect.poll(() => page.locator('#root').evaluate(element => element.inert)).toBe(true);
+  await page.setViewportSize(portrait);
+  await expect(page.getByTestId('portrait-orientation-blocker')).toBeHidden();
+  await expect.poll(() => page.locator('#root').evaluate(element => element.inert)).toBe(false);
+  const restoredProfile = page.getByTestId('main-menu-profile-badge');
+  await assertCenterHitTarget(restoredProfile, 'profile after portrait recovery');
+  await restoredProfile.tap();
+  await expect(page.getByTestId('player-profile-panel')).toBeVisible();
+  await page.getByRole('button', { name: /Profil schließen|Close profile/i }).tap();
+  await expect(page.getByTestId('player-profile-panel')).toHaveCount(0);
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+  await assertLockCalls(lockSequence);
+  await assertNoHorizontalOverflow(page);
+  const surfaces = [
+    ['main-menu-profile-badge', 'player-profile-panel', /Profil schließen|Close profile/i],
+    ['main-menu-dust-button', 'main-menu-shop-panel', /Shop schließen|Close shop/i],
+    ['main-menu-gold-button', 'main-menu-shop-panel', /Shop schließen|Close shop/i],
+    ['main-menu-settings-button', 'main-menu-options-panel', /Optionsmenü schließen|Close options menu/i],
+  ];
+  for (const [buttonId, panelId, closeName] of surfaces) {
+    const button = page.getByTestId(buttonId);
+    await assertCenterHitTarget(button, buttonId);
+    await button.tap();
+    await expect(page.getByTestId(panelId)).toBeVisible();
+    await page.getByRole('button', { name: closeName }).tap();
+    await expect(page.getByTestId(panelId)).toHaveCount(0);
+  }
+  expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
+
+  async function gotoInstalledEntry() {
+    const response = await page.goto(APP_URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+    expect(response).not.toBeNull();
+    await page.bringToFront();
+    await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+    return response;
+  }
+});
+
