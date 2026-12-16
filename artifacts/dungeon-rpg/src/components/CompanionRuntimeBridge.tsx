@@ -18,6 +18,7 @@ export const COMPANION_ACTION_EVENT_V4 = 'dungeon-veil-companion-action-v4';
 
 const TILE = 40;
 const COMPANION_DAMAGE_FEEDBACK_MS = 1_050;
+const RECENT_COMBAT_TARGET_MS = 1_200;
 const CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS = 2_600;
 type CompanionAuthority = 'solo' | 'host' | 'guest' | 'unknown';
 
@@ -41,6 +42,13 @@ type CompanionDamageFeedback = {
 };
 
 type ProjectedPoint = { left: number; top: number; clamped: boolean };
+
+type RecentCombatTarget = {
+  enemyList: GameState['enemies'];
+  livingActors: ReadonlyMap<string, GameState['enemies'][number]>;
+  observedAt: number;
+  observedAttackAt: number;
+};
 
 const clamp = (value: number, minimum: number, maximum: number) => Math.max(minimum, Math.min(maximum, value));
 
@@ -168,6 +176,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
   const basicAttackCountRef = useRef(0);
   const lastSpecialActionRef = useRef(0);
   const lastPlayerAttackRef = useRef(gameState.player.lastAttackTime);
+  const recentCombatTargetRef = useRef<RecentCombatTarget | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
   const feedbackPaintTokenRef = useRef(0);
   const activeDamageFeedbackRef = useRef<CompanionDamageFeedback | null>(null);
@@ -185,6 +194,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
     basicAttackCountRef.current = 0;
     lastSpecialActionRef.current = 0;
     lastPlayerAttackRef.current = gameState.player.lastAttackTime;
+    recentCombatTargetRef.current = null;
     feedbackPaintTokenRef.current += 1;
     if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
     feedbackTimerRef.current = null;
@@ -226,6 +236,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       const state = stateRef.current;
       previousHpRef.current = state.player.hp;
       lastPlayerAttackRef.current = state.player.lastAttackTime;
+      recentCombatTargetRef.current = null;
     };
     const freezeRuntime = () => {
       runtimeFrozenRef.current = true;
@@ -313,11 +324,13 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       });
       const canWriteEnemies = modeRef.current === 'solo' || authorityRef.current === 'host';
       const target = nearestEnemy(state);
+      const previousCombatTarget = recentCombatTargetRef.current;
 
       if (runtimeFrozenRef.current) {
         if (markerRef.current) markerRef.current.dataset.criticalSpecialReady = 'false';
         previousHpRef.current = state.player.hp;
         lastPlayerAttackRef.current = state.player.lastAttackTime;
+        recentCombatTargetRef.current = null;
         return;
       }
 
@@ -325,9 +338,18 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
         if (markerRef.current) markerRef.current.dataset.criticalSpecialReady = 'false';
         previousHpRef.current = state.player.hp;
         lastPlayerAttackRef.current = state.player.lastAttackTime;
+        recentCombatTargetRef.current = null;
         return;
       }
 
+      if (activeRole === 'critical-support') {
+        recentCombatTargetRef.current = {
+          enemyList: state.enemies,
+          livingActors: new Map(state.enemies.filter(enemy => !enemy.isDead && enemy.hp > 0).map(enemy => [enemy.id, enemy])),
+          observedAt: now,
+          observedAttackAt: state.player.lastAttackTime,
+        };
+      }
 
       if (target && now - lastBasicAttackRef.current >= companionAttackIntervalV5(activeLevel)) {
         const origin = localCompanionOrigin(state);
@@ -370,7 +392,23 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
       if (activeRole === 'critical-support') {
         const playerAttack = state.player.lastAttackTime;
         // Khar follows the arrow's real primary target, not the next nearby enemy.
-        const criticalTarget = resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies);
+        const livingTarget = resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies);
+        const shotTargetId = state.player.lastAttackTargetId;
+        const previousActor = shotTargetId === undefined ? undefined : previousCombatTarget?.livingActors.get(shotTargetId);
+        // A retired corpse may still supply presentation for its own arrow, never for a replacement.
+        const currentActor = shotTargetId === undefined ? undefined : state.enemies.find(enemy => enemy.id === shotTargetId);
+        const target = previousActor && previousActor !== livingTarget ? undefined : livingTarget;
+        const recentTarget = previousCombatTarget && now - previousCombatTarget.observedAt <= RECENT_COMBAT_TARGET_MS
+          // A RAF frame stamp can precede work that ran causally before its arrow.
+          // Compare engine attack stamps for order, wall observations only for age.
+          && previousCombatTarget.observedAttackAt < playerAttack
+          && playerAttack <= now && now - playerAttack <= RECENT_COMBAT_TARGET_MS
+          && previousActor && previousActor.hp <= 0 && previousActor.lastHitTime === playerAttack
+          && previousCombatTarget.enemyList === state.enemies
+          && (currentActor === previousActor || (!currentActor && previousActor.isDead))
+          ? previousActor
+          : null;
+        const criticalTarget = recentTarget ?? target;
         if (criticalTarget && playerAttack > lastPlayerAttackRef.current && now - lastSpecialActionRef.current >= CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS) {
           const damage = companionDamageAttributionV4(reservation, state.player.attack * power * 0.72);
           if (damage.damage > 0) {
@@ -476,6 +514,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
     const interval = window.setInterval(tick, 100);
     return () => {
       window.clearInterval(interval);
+      recentCombatTargetRef.current = null;
       feedbackPaintTokenRef.current += 1;
       if (feedbackTimerRef.current !== null) window.clearTimeout(feedbackTimerRef.current);
       feedbackTimerRef.current = null;
