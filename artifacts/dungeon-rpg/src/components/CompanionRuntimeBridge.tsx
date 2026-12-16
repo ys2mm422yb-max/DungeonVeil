@@ -403,6 +403,7 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
           // Compare engine attack stamps for order, wall observations only for age.
           && previousCombatTarget.observedAttackAt < playerAttack
           && playerAttack <= now && now - playerAttack <= RECENT_COMBAT_TARGET_MS
+          && state.player.lastAttackDirectKillAt === playerAttack
           && previousActor && previousActor.hp <= 0 && previousActor.lastHitTime === playerAttack
           && previousCombatTarget.enemyList === state.enemies
           && (currentActor === previousActor || (!currentActor && previousActor.isDead))

@@ -220,7 +220,6 @@ export class GameEngine {
     p.y = this.state.map.startY * TILE_SIZE + 4;
     p.state = 'idle';
     p.attackCooldown = 0;
-    p.lastAttackTargetId = undefined;
     p.dodgeCooldown = 0;
     p.invincibleUntil = 0;
     this.state.killCount = entry.killCount;
@@ -362,6 +361,7 @@ export class GameEngine {
     const cooldownFactors = [1, 0.84, 0.70, 0.58];
     p.attackCooldown = Math.max(120, CLASS_DEFS.archer.attackCooldownMs * cooldownFactors[speedRank]);
     p.lastAttackTime = time;
+    p.lastAttackDirectKillAt = undefined;
 
     const multiRank = skillRank(this.state.runSkills, 'multishot');
     const targets = visible.slice(0, Math.min(1 + multiRank, visible.length));
@@ -381,7 +381,10 @@ export class GameEngine {
       this.addShotEffect(`shot-${time}-${index}`, px, py, endX, endY, angle, element.color, element.kind, index === 0 ? 4 : 3);
       hitIds.add(target.id);
       const damage = this.baseArrowDamage(target, index === 0 ? 1 : 0.82);
+      const primaryWasAlive = index === 0 && target.hp > 0;
       this.damageEnemy(target, damage, time, px, py, element.kind, index === 0 ? 1.2 : 1);
+      // Attribute only the HP crossing from the primary arrow's direct hit.
+      if (primaryWasAlive && target.hp <= 0) p.lastAttackDirectKillAt = time;
       this.applyElementStatus(target, element.kind, time);
       if (index === 0) {
         this.applyPiercing(target, px, py, angle, damage, time, element.kind, hitIds);
@@ -811,6 +814,8 @@ export class GameEngine {
   }
 
   private spawnRoom(): void {
+    this.state.player.lastAttackTargetId = undefined;
+    this.state.player.lastAttackDirectKillAt = undefined;
     const room = this.state.floor;
     const chapterScale = 1 + (this.state.chapter - 1) * 0.36;
     const roomScale = 1 + (room - 1) * 0.055;

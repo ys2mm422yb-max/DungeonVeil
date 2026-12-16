@@ -44,6 +44,7 @@ export interface Player extends Entity {
   spawnTime: number;
   lastAttackTime: number;
   lastAttackTargetId?: string;
+  lastAttackDirectKillAt?: number;
   lastHitTime?: number;
   lastGuardTime?: number;
   lastGiftTime?: number;
