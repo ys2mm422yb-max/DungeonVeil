@@ -166,6 +166,8 @@ export function GlobalLoadingLayer() {
     };
     const handlePreparing = (event: Event) => {
       const detail = (event as CustomEvent<{ key?: string; floor?: number }>).detail ?? {};
+      // Orientation has its own blocker; do not fabricate or replace a room transition.
+      if (detail.key === 'orientation:blocked') return;
       const key = detail.key ?? `room-${detail.floor ?? 1}`;
       if (activeRef.current?.key === key) return;
       if (activeRef.current) clearTransition(activeRef.current.key);

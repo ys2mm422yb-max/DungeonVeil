@@ -22,6 +22,7 @@ const ALL_SPECS = [
   'tests/armor-cloud-restore-render.spec.mjs',
   'tests/solo-equipment-resume.spec.mjs',
   'tests/solo-equipment-legacy.spec.mjs',
+  'tests/menu-turn-sentinel.spec.mjs',
 ];
 
 const SPEC_SET = new Set(ALL_SPECS);
@@ -92,6 +93,10 @@ function addSafetySpecs(selected, changedFiles) {
     add('tests/autopilot-product-journeys.spec.mjs');
   }
 
+  if (/GlobalLoadingLayer|portraitOrientationRuntime/i.test(joined)) {
+    add('tests/menu-turn-sentinel.spec.mjs');
+  }
+
   return selected;
 }
 
@@ -158,6 +163,20 @@ function assertSelectedSpecsExecuted({ report, selected }) {
 
 function selfTest() {
   const block = (specs) => `${START}\n### Selected Product Autopilot specs\n${specs.map((s) => `- \`${s}\``).join('\n')}\n${END}`;
+
+  for (const file of [
+    'artifacts/dungeon-rpg/src/components/GlobalLoadingLayer.tsx',
+    'artifacts/dungeon-rpg/src/game/portraitOrientationRuntime.ts',
+  ]) {
+    const selection = resolveSelection({
+      eventName: 'pull_request',
+      body: block(['tests/spectator-performance.spec.mjs']),
+      changedFiles: [file],
+    });
+    if (!selection.includes('tests/menu-turn-sentinel.spec.mjs')) {
+      throw new Error('Orientation or room loading change omitted its menu guard evidence.');
+    }
+  }
 
   const legacy = resolveSelection({ eventName: 'pull_request', body: '', changedFiles: [] });
   if (legacy.length !== ALL_SPECS.length) throw new Error('Missing declaration must fail closed to full suite.');
