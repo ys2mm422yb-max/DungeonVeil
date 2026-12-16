@@ -39,7 +39,11 @@ function measure() {
   };
 }
 
-export function StandaloneDisplayDiagnostic({ language }: { language: 'de' | 'en' }) {
+export function StandaloneDisplayDiagnostic({ language, headerPreview, onToggleHeaderPreview }: {
+  language: 'de' | 'en';
+  headerPreview: boolean;
+  onToggleHeaderPreview: () => void;
+}) {
   const [values, setValues] = useState<ReturnType<typeof measure> | null>(null);
   if ((navigator as Navigator & { standalone?: boolean }).standalone !== true) return null;
   const de = language === 'de';
@@ -59,6 +63,11 @@ export function StandaloneDisplayDiagnostic({ language }: { language: 'de' | 'en
       <div>{de ? 'Rahmen' : 'Frame'} {values.root} · {de ? 'Menü' : 'Menu'} {values.hud}</div>
       <div>{de ? 'Ränder oben / unten' : 'Insets top / bottom'} {values.insets}</div>
       <div>{de ? 'Alte Statusleiste' : 'Legacy status bar'} {values.legacy ? (de ? 'ja' : 'yes') : (de ? 'nein' : 'no')}</div>
+      <button type="button" aria-pressed={headerPreview} data-testid="standalone-display-header-preview"
+        onClick={onToggleHeaderPreview}
+        className="dv-menu-header-preview-toggle mt-2 min-h-11 w-full rounded-lg border border-amber-100/20 px-2 text-left text-xs font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2">
+        {de ? 'Kopfzeile tiefer anzeigen' : 'Show header lower'}
+      </button>
       <p className="mt-1 text-white/65">{de ? 'Keine Daten werden gesendet.' : 'No data is sent.'}</p>
     </div>}
   </div>;

@@ -1,0 +1,31 @@
+.dv-menu-header-preview-toggle {
+  display: none;
+}
+
+/* This comparison moves the menu chrome, not the viewport or the game canvas.
+   It is opt-in from the Apple standalone diagnostic and never retained on reload. */
+@media (orientation: portrait) and (max-width: 480px) and (min-height: 760px) {
+  .dv-menu-header-preview-toggle {
+    display: block;
+  }
+
+  [data-dv-menu-header-preview="true"] .dv-menu-top-anchor {
+    top: calc(max(10px, env(safe-area-inset-top) + 4px) + 33px);
+  }
+
+  [data-dv-menu-header-preview="true"] .dv-menu-title {
+    margin-top: 102px;
+  }
+
+  /* Offset the extra title margin so the lower menu controls stay put. */
+  [data-dv-menu-header-preview="true"] .dv-menu-scene-spacer {
+    min-height: 276px;
+  }
+
+  [data-dv-menu-header-preview="true"] .dv-menu-top-panel {
+    --dv-panel-top: calc(max(76px, env(safe-area-inset-top) + 70px) + 33px);
+    top: var(--dv-panel-top);
+    max-height: calc(100dvh - var(--dv-panel-top) - max(8px, env(safe-area-inset-bottom)));
+    overflow-y: auto;
+  }
+}
