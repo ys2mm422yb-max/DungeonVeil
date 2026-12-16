@@ -14,6 +14,7 @@ import { loadPlayerProfile, PLAYER_PROFILE_EVENT, recordPlayerProfileProgress, t
 import { PLAYER_NAME_CHANGE_EVENT } from '../../game/playerNameChange';
 import { MainMenuDungeonScene } from '../MainMenuDungeonScene';
 import { MainMenuUpdateGate } from '../MainMenuUpdateGate';
+import { StandaloneDisplayDiagnostic } from '../StandaloneDisplayDiagnostic';
 import { DailyQuestPanel } from '../DailyQuestPanel';
 import { OnlinePanel } from '../OnlinePanel';
 import { GuildSocialPanel } from '../GuildSocialPanel';
@@ -227,6 +228,7 @@ export function MainMenuScreen(props: Props) {
       {action(t.settings, '', 'settings', () => { setOverlay(null); props.onSettings(); }, 'dark')}
       {action(t.credits, '', 'book', () => { setOverlay(null); props.onCredits(); }, 'dark')}
     </div>
+    <StandaloneDisplayDiagnostic language={language} />
   </div>;
 
   const shopMenu = <div data-testid="main-menu-shop-panel" className="rounded-3xl border border-violet-200/18 bg-[linear-gradient(145deg,rgba(28,20,39,.985),rgba(10,8,14,.995))] p-3 shadow-[0_24px_70px_rgba(0,0,0,.68)] backdrop-blur-2xl">
