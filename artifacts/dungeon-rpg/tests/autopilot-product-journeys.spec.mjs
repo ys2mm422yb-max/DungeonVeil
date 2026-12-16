@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
+import { isObsoleteCloudRestoreLootError, waitForVerifiedCloudRestoreReload } from './cloud-restore-test-lifecycle.mjs';
 
 const APP_URL = process.env.DUNGEON_VEIL_URL || 'https://ys2mm422yb-max.github.io/DungeonVeil/';
 const SUPABASE_REST = 'https://hfndwqfghyomwapqsked.supabase.co/rest/v1/';
@@ -25,7 +26,7 @@ function runtimeMonitor(page) {
   page.on('console', message => {
     if (message.type() !== 'error' || intentionallySuppressingRuntime()) return;
     const text = message.text();
-    if (/favicon|supabase.*(?:401|403)/i.test(text)) return;
+    if (/favicon|supabase.*(?:401|403)/i.test(text) || isObsoleteCloudRestoreLootError(page, text)) return;
     issues.push(`console: ${text}`);
   });
   page.on('request', request => {
@@ -292,11 +293,13 @@ test('signed-out hub, solo run and duo entry remain functional', async ({ page }
       { timeout: 5_000, intervals: [50, 100, 200] },
     ).toBe(true);
   }
-  await page.evaluate(() => {
+  await waitForVerifiedCloudRestoreReload(page, () => page.evaluate(() => {
     const meta = JSON.parse(localStorage.getItem('dungeon-veil-meta') || '{}');
     localStorage.setItem('dungeon-veil-meta', JSON.stringify({ ...meta, equipped: { ...meta.equipped, armor: 'warden-armor' } }));
     window.dispatchEvent(new Event('dungeon-veil-cloud-save-restored'));
-  });
+  }));
+  await expect(runHud).toBeVisible({ timeout: 120_000 });
+  await waitForPlayableRoom(page);
   await expect(page.getByTestId('run-three-host')).toHaveAttribute('data-equipped-armor', 'warden-armor');
   await capture(page, 'solo-run-warden-armor-cloud-restored', testInfo.project.name);
 
