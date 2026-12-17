@@ -227,16 +227,53 @@ test('Solo same-room restarts paint fresh actors before releasing Dash', async (
     const box = await restart.boundingBox();
     expect(box, 'Restart must have a visible touch target').toBeTruthy();
     const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-    await restart.tap();
-    // Use the physical center as a player would for the second touch; the
-    // animated :active state can otherwise consume the 2.2s confirmation window
-    // during the second locator actionability wait on slower portrait profiles.
-    const armed = await page.evaluate(({ x, y }) => {
-      const button = document.elementFromPoint(x, y)?.closest('button');
-      return button?.textContent?.trim() ?? '';
-    }, point);
-    expect(armed, 'The same touch coordinate must still hit the armed confirmation').toMatch(/NOCHMAL TIPPEN ZUM BESTÄTIGEN|TAP AGAIN TO CONFIRM/i);
-    await page.touchscreen.tap(point.x, point.y);
+    if (testInfo.project.name === 'android-tablet-chromium') {
+      // Uninterrupted real touches on the slower tablet. Observe the label at
+      // trusted dispatch rather than inserting a separate DOM call while armed.
+      await page.evaluate(() => {
+        const touches = [];
+        const record = event => {
+          const button = event.target instanceof Element ? event.target.closest('button') : null;
+          touches.push({
+            text: button?.textContent?.trim() ?? '', trusted: event.isTrusted,
+            pointerType: event.pointerType, x: event.clientX, y: event.clientY,
+            at: performance.now(),
+          });
+        };
+        window.addEventListener('pointerdown', record, true);
+        window.__dvTabletRestartTouches = {
+          finish() {
+            window.removeEventListener('pointerdown', record, true);
+            return touches;
+          },
+        };
+      });
+      await page.touchscreen.tap(point.x, point.y);
+      await page.touchscreen.tap(point.x, point.y);
+      const touches = await page.evaluate(() => window.__dvTabletRestartTouches.finish());
+      await testInfo.attach(`tablet-restart-touches-${generation}`, {
+        body: JSON.stringify(touches), contentType: 'application/json',
+      });
+      expect(touches, 'Both real tablet taps must reach the same restart control').toHaveLength(2);
+      expect(touches.map(touch => [touch.trusted, touch.pointerType])).toEqual([[true, 'touch'], [true, 'touch']]);
+      expect([touches[0].x, touches[0].y]).toEqual([touches[1].x, touches[1].y]);
+      expect(Math.abs(touches[0].x - point.x)).toBeLessThan(2);
+      expect(Math.abs(touches[0].y - point.y)).toBeLessThan(2);
+      expect(touches[0].text).toMatch(/RAUM NEU STARTEN|RESTART ROOM/i);
+      expect(touches[1].text, 'The same touch coordinate must still hit the armed confirmation')
+        .toMatch(/NOCHMAL TIPPEN ZUM BESTÄTIGEN|TAP AGAIN TO CONFIRM/i);
+    } else {
+      await restart.tap();
+      // Use the physical center as a player would for the second touch; the
+      // animated :active state can otherwise consume the 2.2s confirmation window
+      // during the second locator actionability wait on slower portrait profiles.
+      const armed = await page.evaluate(({ x, y }) => {
+        const button = document.elementFromPoint(x, y)?.closest('button');
+        return button?.textContent?.trim() ?? '';
+      }, point);
+      expect(armed, 'The same touch coordinate must still hit the armed confirmation').toMatch(/NOCHMAL TIPPEN ZUM BESTÄTIGEN|TAP AGAIN TO CONFIRM/i);
+      await page.touchscreen.tap(point.x, point.y);
+    }
     if (generation === 2) {
       const previousKey = `${seedKey}:restart-1`;
       await expect.poll(() => page.evaluate(() => window.__dvStaleRestartPaint.proof.captured)).toBe(true);
