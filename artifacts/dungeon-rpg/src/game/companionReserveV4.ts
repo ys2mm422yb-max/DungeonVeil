@@ -76,6 +76,14 @@ export function normalizeCompanionRosterV4(
   return normalized;
 }
 
+export function resolveCompanionCriticalTargetV4<T extends { id: string; isDead: boolean; hp: number }>(
+  shotTargetId: string | undefined,
+  enemies: readonly T[],
+): T | undefined {
+  if (shotTargetId === undefined) return undefined;
+  return enemies.find(enemy => enemy.id === shotTargetId && !enemy.isDead && enemy.hp > 0);
+}
+
 export function companionDamageAttributionV4(
   companion: CompanionReservationV4,
   rawDamage: number,

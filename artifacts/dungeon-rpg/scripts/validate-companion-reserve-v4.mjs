@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
+import assertStrict from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
 const read = relative => readFile(new URL(relative, import.meta.url), 'utf8');
 const [balance, reserve, collection, selection, runtime, scene, readability, chip, management, profileSummary, stage, equipment, ownProfile, publicProfile, spectatorStage, duo, worldBoss, progression] = await Promise.all([
@@ -100,4 +103,187 @@ const hasSimulatorReserve = progression.includes('requiredWithoutCompanion: true
     || progression.includes('average: COMPANION_RESERVE_V4.averageEffectivePower'));
 assert(hasSimulatorReserve, 'base-game completeness reserve missing');
 console.log(JSON.stringify({ companions: 5, firstFindChapter: 2, maxLevel: 5, preRunSelection: true, inRunSwitching: false, basicAttacks: true, articulatedMotion: true, freeRoleAwareMovement: true, readableInDarkRooms: true, soloCap: 1, duoCap: 2, aiHz: 10, sharedRunRenderer: true }, null, 2));
+const root = fileURLToPath(new URL('../', import.meta.url));
+const server = await createServer({ root, logLevel: 'silent', server: { middlewareMode: true }, appType: 'custom' });
+try {
+  const { GameEngine } = await server.ssrLoadModule('/src/game/runEngine.ts');
+  const reserveModule = await server.ssrLoadModule('/src/game/companionReserveV4.ts');
+  const shootAtPrimary = (lethal, withSecondTarget = true, multishot = false) => {
+    const engine = new GameEngine();
+    engine.spawnRoom();
+    const [primary, second] = engine.state.enemies;
+    assertStrict.ok(primary && second, 'Fresh room must have two enemies for the target identity contract');
+    const { player } = engine.state;
+    const px = player.x + 16;
+    const py = player.y + 16;
+    Object.assign(primary, { x: px - primary.width / 2, y: py - primary.height / 2 - 60, hp: lethal ? 1 : 300 });
+    Object.assign(second, { x: px + 60 - second.width / 2, y: py - second.height / 2 - 100, hp: 300 });
+    engine.state.enemies = withSecondTarget ? [primary, second] : [primary];
+    if (multishot) engine.state.runSkills.multishot = 1;
+    // Isolate target choice from room geometry; the browser test covers draw and release.
+    engine.shotPathBlocked = () => false;
+    const shotAt = performance.now() + 10;
+    engine.autoShoot(shotAt);
+    assertStrict.equal(player.lastAttackTime, shotAt, 'The real engine must fire a shot');
+    assertStrict.equal(player.lastAttackTargetId, primary.id, 'Record the actual primary target of that arrow, even if it dies');
+    assertStrict.equal(primary.hp <= 0, lethal, 'Validate that the fixture crosses the intended kill boundary');
+    return { engine, player, enemies: engine.state.enemies, primary, second, shotAt };
+  };
+
+  const lethal = shootAtPrimary(true);
+  const resolveTarget = reserveModule.resolveCompanionCriticalTargetV4;
+  assertStrict.equal(typeof resolveTarget, 'function', 'Use the shared runtime Khar target resolver');
+  assert(runtime.includes('resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies)'), 'Khar must use the tested resolver and actual bow target');
+  assertStrict.equal(resolveTarget(lethal.player.lastAttackTargetId, lethal.enemies), undefined, 'Do not mark a corpse or retarget to the healthy second enemy');
+  assertStrict.equal(lethal.second.hp, 300, 'The arrow must not damage the unrelated control enemy');
+
+  const lone = shootAtPrimary(true, false);
+  assertStrict.equal(resolveTarget(lone.player.lastAttackTargetId, lone.enemies), undefined, 'Last-enemy kill cannot emit a critical support target');
+  const alive = shootAtPrimary(false);
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [alive.second, alive.primary]), alive.primary, 'The actual target wins after the enemy list reorders');
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [alive.second]), undefined, 'Never fall back when the target is removed');
+  assertStrict.equal(resolveTarget(alive.player.lastAttackTargetId, [{ ...alive.primary, isDead: true }, alive.second]), undefined, 'Death flag blocks expired visual actors even with positive HP');
+  assertStrict.equal(resolveTarget(undefined, alive.enemies), undefined, 'No confirmed arrow target means no support');
+  const multi = shootAtPrimary(true, true, true);
+  assertStrict.ok(multi.second.hp > 0 && multi.second.hp < 300, 'Multishot secondary must actually be hit and survive');
+  assertStrict.equal(resolveTarget(multi.player.lastAttackTargetId, multi.enemies), undefined, 'Multishot must not substitute a surviving secondary for a dead primary');
+  multi.engine.autoShoot(multi.shotAt + 1);
+  assertStrict.equal(multi.player.lastAttackTime, multi.shotAt + 1, 'Latest shot must replace the old timestamp');
+  assertStrict.equal(resolveTarget(multi.player.lastAttackTargetId, multi.enemies), multi.second, 'Latest shot owns the support target');
+
+  const realDateNow = Date.now;
+  try {
+    // Force the collision boundary without publishing test-only clock behavior.
+    Date.now = () => 1_800_000_000_000;
+    const restart = shootAtPrimary(false);
+    const targetId = restart.primary.id;
+    restart.engine.saveNow = () => true; // Persistence is outside this engine-only fixture.
+    restart.engine.restartCurrentRoom();
+    assertStrict.ok(restart.engine.state.enemies.some(enemy => enemy.id === targetId), 'The fixture must exercise same-ID respawn within one millisecond');
+    assertStrict.equal(restart.player.lastAttackTime, restart.shotAt, 'Restart preserves the shared animation and proc timestamp contract');
+    assertStrict.equal(resolveTarget(restart.player.lastAttackTargetId, restart.engine.state.enemies), undefined, 'Restart must not carry a pending shot into a respawned target');
+  } finally {
+    Date.now = realDateNow;
+  }
+  console.log('Khar arrow target: live, lethal, last enemy, reordered, removed and expired target scenarios passed.');
+
+  // Run the real bridge's critical path against real engine shots/enemy updates.
+  // Browser projection is outside this audit; capture presentation and cooldown writes.
+  const criticalTickSource = runtime.match(/if \(activeRole === 'critical-support'\) \{\n        const playerAttack[\s\S]*?\n        lastPlayerAttackRef\.current = playerAttack;\n      \}/)?.[0];
+  assertStrict.ok(criticalTickSource, 'Critical support runtime branch must be present');
+  const criticalTick = new Function(
+    'state', 'now', 'previousCombatTarget', 'lastPlayerAttackRef', 'lastSpecialActionRef',
+    'resolveCompanionCriticalTargetV4', 'companionDamageAttributionV4', 'reservation',
+    'power', 'definition', 'activeRole', 'activeLevel', 'canWriteEnemies', 'markerRef',
+    'publishDamageFeedback', 'pushBoundedCompanionEffect', 'emitCompanionAction',
+    'RECENT_COMBAT_TARGET_MS', 'CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS', criticalTickSource,
+  );
+  const readConstant = name => Number(runtime.match(new RegExp('const ' + name + ' = ([0-9_]+);'))?.[1]?.replaceAll('_', ''));
+  const testCritical = (kind) => {
+    const engine = new GameEngine();
+    engine.spawnRoom();
+    const state = engine.state;
+    const [primary, neighbor] = state.enemies;
+    assertStrict.ok(primary && neighbor, 'Two distinct actors are required for attribution');
+    const attackAt = 5000;
+    const px = state.player.x + 16;
+    const py = state.player.y + 16;
+    state.enemies = [primary, neighbor];
+    Object.assign(primary, { x: px - primary.width / 2, y: py - primary.height / 2 - 60, speed: 0 });
+    Object.assign(neighbor, { x: px + 60 - neighbor.width / 2, y: py - neighbor.height / 2 - 100, hp: 300, speed: 0 });
+    const directDamage = engine.baseArrowDamage(primary);
+    primary.hp = kind === 'direct' || kind === 'wrong-hit' ? 1 : kind === 'burn' ? directDamage + 1 : 300;
+    if (kind === 'burn') Object.assign(primary, { burnUntil: attackAt + 520, nextBurnTick: attackAt, burnDamage: 2 });
+    if (kind === 'secondary') {
+      state.runSkills.multishot = 1;
+      neighbor.hp = 1;
+    }
+    const previousCombatTarget = {
+      enemyList: state.enemies,
+      livingActors: new Map(state.enemies.map(enemy => [enemy.id, enemy])),
+      observedAt: attackAt - 5,
+      observedAttackAt: state.player.lastAttackTime,
+    };
+    engine.shotPathBlocked = () => false; // Isolate actual engine arrow damage from line of sight.
+    engine.autoShoot(attackAt);
+    const afterArrow = primary.hp;
+    assertStrict.equal(state.player.lastAttackTime, attackAt);
+    assertStrict.equal(state.player.lastAttackTargetId, primary.id);
+    assertStrict.equal(primary.lastHitTime, attackAt);
+    if (kind === 'burn') assertStrict.equal(afterArrow, 1, 'The same-frame burn must kill a primary that lived through direct arrow damage');
+    if (kind === 'direct' || kind === 'wrong-hit') assertStrict.ok(afterArrow <= 0, 'Primary must already be lethal before any enemy update');
+    engine.updateEnemies(0, attackAt);
+    if (kind === 'burn') {
+      assertStrict.equal(primary.hp, -1);
+      assertStrict.equal(primary.deathTime, attackAt, 'Burn occurs in the same engine frame as the nonlethal arrow');
+      assertStrict.equal(primary.lastHitTime, attackAt, 'The earlier nonlethal arrow stamp still matches');
+    }
+    if (kind === 'secondary') assertStrict.ok(neighbor.isDead, 'Multishot secondary must really die');
+    if (kind === 'wrong-hit') primary.lastHitTime = attackAt + 1;
+    const cooldown = { current: 1234 };
+    const seen = { current: previousCombatTarget.observedAttackAt };
+    const markerRef = { current: { dataset: {} } };
+    const feedback = [];
+    const effects = [];
+    const actions = [];
+    const preCritical = { primary: primary.hp, neighbor: neighbor.hp, hit: primary.lastHitTime };
+    const power = 1;
+    const reservation = reserveModule.createCompanionReservationV4({
+      id: 'khar-attribution-audit', ownerPlayerId: 'player', role: 'critical-support', requestedEffectivePower: power,
+    });
+    const now = attackAt + (kind === 'living' ? 1500 : 100);
+    criticalTick(
+      state, now, previousCombatTarget, seen, cooldown,
+      resolveTarget, reserveModule.companionDamageAttributionV4, reservation,
+      power, { accent: '#000' }, 'critical-support', 1, true, markerRef,
+      (_role, target) => feedback.push(target.id), (...args) => effects.push(args), (...args) => actions.push(args),
+      readConstant('RECENT_COMBAT_TARGET_MS'), readConstant('CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS'),
+    );
+    assertStrict.equal(seen.current, attackAt, 'Even a rejected shot must be consumed to prevent repeated attempts');
+    if (kind === 'burn' || kind === 'wrong-hit') {
+      assertStrict.deepEqual(feedback, [], 'A burning or timestamp-mismatched corpse must not receive critical feedback');
+      assertStrict.deepEqual(effects, []);
+      assertStrict.deepEqual(actions, []);
+      assertStrict.equal(cooldown.current, 1234, 'Rejecting other lethal damage must not spend Khar cooldown');
+      assertStrict.deepEqual(markerRef.current.dataset, {});
+      assertStrict.equal(primary.hp, preCritical.primary);
+      assertStrict.equal(primary.lastHitTime, preCritical.hit);
+    } else {
+      assertStrict.deepEqual(feedback, [primary.id]);
+      assertStrict.equal(effects.length, 1);
+      assertStrict.equal(actions.length, 1);
+      assertStrict.equal(cooldown.current, now);
+      assertStrict.equal(markerRef.current.dataset.lastCriticalSpecialPlayerAttackAt, String(attackAt));
+      assertStrict.equal(markerRef.current.dataset.lastCriticalSpecialTarget, primary.id);
+      if (kind === 'direct') {
+        assertStrict.equal(primary.hp, preCritical.primary, 'Presentation must never damage a corpse');
+        assertStrict.equal(primary.lastHitTime, preCritical.hit);
+      } else {
+        assertStrict.ok(primary.hp < preCritical.primary, 'A living primary receives the existing critical damage');
+        assertStrict.equal(primary.lastHitTime, now);
+      }
+    }
+    assertStrict.equal(neighbor.hp, preCritical.neighbor, 'Khar must not redirect to an unrelated or secondary actor');
+    assertStrict.equal(state.player.lastAttackDirectKillAt, kind === 'direct' || kind === 'wrong-hit' ? attackAt : undefined);
+    return { engine, state, attackAt, neighbor };
+  };
+  testCritical('burn');
+  const directKill = testCritical('direct');
+  directKill.engine.autoShoot(directKill.attackAt + 1);
+  assertStrict.equal(directKill.state.player.lastAttackTargetId, directKill.neighbor.id);
+  assertStrict.equal(directKill.state.player.lastAttackDirectKillAt, undefined, 'The next nonlethal attack clears old direct-kill provenance');
+  const roomReset = testCritical('direct');
+  roomReset.engine.spawnRoom();
+  assertStrict.equal(roomReset.state.player.lastAttackTime, roomReset.attackAt, 'Room generation only clears target provenance, not animation time');
+  assertStrict.equal(roomReset.state.player.lastAttackDirectKillAt, undefined);
+  assertStrict.equal(roomReset.state.player.lastAttackTargetId, undefined);
+  testCritical('living');
+  testCritical('secondary');
+  testCritical('wrong-hit');
+  console.log('Khar primary direct-kill provenance: same-frame burn, direct lethal, living, secondary kill, timestamp rejection, overwrite and room reset passed.');
+
+} finally {
+  await server.close();
+}
+
 console.log('Companion collection V5 passed: rare unlocks, dust upgrades, fixed run selection, free role-aware movement and five distinct readable animated allies are present.');
