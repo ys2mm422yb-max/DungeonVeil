@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
 import { saveEngineSession } from '../game/sessionStore';
 import { loadGame } from '../game/saveManager';
 import type { GameEngine } from '../game/runEngine';
@@ -65,11 +65,12 @@ function clearPostCombatHazards(engine: GameEngine): void {
 }
 
 export function GameSessionBridge({
-  getEngine, active, tutorialSuspended = false,
+  getEngine, active, tutorialSuspended = false, tutorialResumeProtectionRef,
 }: {
   getEngine: () => GameEngine | null;
   active: boolean;
   tutorialSuspended?: boolean;
+  tutorialResumeProtectionRef?: Ref<(engine: GameEngine) => void>;
 }) {
   const { language } = useLanguage();
   const getEngineRef = useRef(getEngine);
@@ -356,7 +357,7 @@ export function GameSessionBridge({
       <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
     </>}
     {(active || tutorialSuspended) && (
-      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} />
+      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} resumeProtectionRef={tutorialResumeProtectionRef} />
     )}
   </>;
 }

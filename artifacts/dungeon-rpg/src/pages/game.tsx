@@ -195,6 +195,7 @@ function TerminalDeathOverlay({ gameState, onRetry, onMainMenu }: { gameState: G
 export default function Game() {
   const { t, language, setLanguage, hasChosen } = useLanguage();
   const engineRef = useRef<GameEngine | null>(null);
+  const tutorialResumeProtectionRef = useRef<((engine: GameEngine) => void) | null>(null);
   const originalSaveNowRef = useRef<((reason?: string) => boolean) | null>(null);
   const touchMoveRef = useRef<MoveVector>({ x: 0, y: 0 });
   const keyMoveRef = useRef<MoveVector>({ x: 0, y: 0 });
@@ -632,6 +633,7 @@ export default function Game() {
   const handleResume = useCallback(() => {
     const engine = engineRef.current;
     if (!engine || engine.state.status !== 'paused') return;
+    tutorialResumeProtectionRef.current?.(engine);
     engine.state.status = 'playing';
     engine.lastTime = performance.now();
     setGameState({ ...engine.state });
@@ -696,7 +698,7 @@ export default function Game() {
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
-      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} tutorialSuspended={tutorialSuspended} />
+      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
         context={duoContext}
