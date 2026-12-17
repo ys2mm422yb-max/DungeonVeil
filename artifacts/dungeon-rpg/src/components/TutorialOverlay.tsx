@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react';
 import type { GameEngine } from '../game/runEngine';
 import { completeTutorial, shouldShowTutorial } from '../game/tutorialState';
 
 type Props = {
   getEngine: () => GameEngine | null;
   language: 'de' | 'en';
+  suspended?: boolean;
+  resumeProtectionRef?: Ref<(engine: GameEngine) => void>;
 };
 
 type TutorialStep = {
@@ -62,7 +64,14 @@ const STEPS: TutorialStep[] = [
   },
 ];
 
-export function TutorialOverlay({ getEngine, language }: Props) {
+function applyTutorialProtection(engine: GameEngine, step: number) {
+  if (step <= 2) {
+    const player = engine.state.player;
+    player.invincibleUntil = Math.max(player.invincibleUntil, performance.now() + 650);
+  }
+}
+
+export function TutorialOverlay({ getEngine, language, suspended = false, resumeProtectionRef }: Props) {
   const de = language === 'de';
   const [open, setOpen] = useState(() => shouldShowTutorial());
   const [step, setStep] = useState(0);
@@ -82,14 +91,20 @@ export function TutorialOverlay({ getEngine, language }: Props) {
     return () => window.removeEventListener('dungeon-veil-tutorial-requested', reopen);
   }, []);
 
+  // A queued enemy windup can land on the first frame after Resume,
+  // before the next tutorial interval refreshes its existing protection.
+  useImperativeHandle(resumeProtectionRef, () => (engine: GameEngine) => {
+    if (open && getEngine() === engine) applyTutorialProtection(engine, step);
+  }, [getEngine, open, step]);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspended) return;
     const timer = window.setInterval(() => {
       const engine = getEngine();
       const player = engine?.state.player;
       if (!engine || !player) return;
 
-      if (step <= 2) player.invincibleUntil = Math.max(player.invincibleUntil, performance.now() + 650);
+      applyTutorialProtection(engine, step);
 
       if (step === 0) {
         startPositionRef.current ??= { x: player.x, y: player.y };
@@ -104,10 +119,10 @@ export function TutorialOverlay({ getEngine, language }: Props) {
       }
     }, 90);
     return () => window.clearInterval(timer);
-  }, [getEngine, open, step]);
+  }, [getEngine, open, step, suspended]);
 
   const copy = useMemo(() => STEPS[step] ?? STEPS[0], [step]);
-  if (!open) return null;
+  if (!open || suspended) return null;
 
   const finish = () => {
     completeTutorial();

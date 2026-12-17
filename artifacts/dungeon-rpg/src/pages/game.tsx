@@ -195,6 +195,7 @@ function TerminalDeathOverlay({ gameState, onRetry, onMainMenu }: { gameState: G
 export default function Game() {
   const { t, language, setLanguage, hasChosen } = useLanguage();
   const engineRef = useRef<GameEngine | null>(null);
+  const tutorialResumeProtectionRef = useRef<((engine: GameEngine) => void) | null>(null);
   const originalSaveNowRef = useRef<((reason?: string) => boolean) | null>(null);
   const touchMoveRef = useRef<MoveVector>({ x: 0, y: 0 });
   const keyMoveRef = useRef<MoveVector>({ x: 0, y: 0 });
@@ -632,6 +633,7 @@ export default function Game() {
   const handleResume = useCallback(() => {
     const engine = engineRef.current;
     if (!engine || engine.state.status !== 'paused') return;
+    tutorialResumeProtectionRef.current?.(engine);
     engine.state.status = 'playing';
     engine.lastTime = performance.now();
     setGameState({ ...engine.state });
@@ -647,6 +649,16 @@ export default function Game() {
       const key = runRoomPaintKey(engine.state);
       pendingSoloRestartKeyRef.current = { engine, key };
       setSoloRestartPresentationHold(true);
+      const entry = pendingSoloEntryEngineRef.current;
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="run-three-host"] canvas');
+      if (entry?.engine === engine &&
+          document.documentElement.dataset.dungeonVeilRendererReason === 'webgl-context-watchdog' &&
+          canvas?.getContext('webgl2')?.isContextLost()) {
+        // This restart replaces the still-lost entry stage. The abandoned
+        // stage's watchdog must not reload the new room under its own deadline.
+        entry.rejectedCanvases.add(canvas);
+        setSoloStageGeneration(generation => generation + 1);
+      }
       window.dispatchEvent(new CustomEvent('dungeon-veil-room-preparing', { detail: { key, floor, owner: 'game-solo-restart' } }));
     }
     engine.restartCurrentRoom();
@@ -691,10 +703,12 @@ export default function Game() {
   }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
+  const tutorialSuspended = (uiState === 'game' && gameState?.status === 'paused')
+    || (uiState === 'settings' && settingsReturnRef.current === 'game');
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
-      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} />
+      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
         context={duoContext}

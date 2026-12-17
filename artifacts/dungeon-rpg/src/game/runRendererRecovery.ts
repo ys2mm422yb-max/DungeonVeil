@@ -119,18 +119,34 @@ function announceFallbackLost(canvas: HTMLCanvasElement, reason: string): void {
     try { extension?.restoreContext(); } catch {}
   }, 180);
 
-  reloadTimer = window.setTimeout(() => {
+  const reloadIfStillLost = () => {
+    reloadTimer = 0;
     if (!runRendererIsMounted()) return;
     const liveCanvas = boundCanvas ?? canvas;
     const live = contextFor(liveCanvas);
     if (live && !live.isContextLost()) {
-      announceFallbackRestored('context-became-available');
+      if (soloEntryRecovery) {
+        // A live context is not confirmation that the replacement has painted.
+        // Keep watching so a second loss before paint still has a last resort.
+        finishSoloEntryRecoveryOnPaint();
+        if (soloEntryRecovery) reloadTimer = window.setTimeout(reloadIfStillLost, 250);
+      } else {
+        announceFallbackRestored('context-became-available');
+      }
+      return;
+    }
+    // Let a player in the Solo entry pause menu leave or resume without
+    // navigating away under their tap. Unmount clears this recovery;
+    // resuming a still-lost canvas restores the normal fallback.
+    if (soloEntryRecovery && document.querySelector('[data-dungeon-veil-run-pause-menu]')) {
+      reloadTimer = window.setTimeout(reloadIfStillLost, 250);
       return;
     }
     // The fallback lifecycle has already saved the run and paused every combat system.
     // Reloading remains the final option only when remount and direct restoration both fail.
     window.location.reload();
-  }, 5_500);
+  };
+  reloadTimer = window.setTimeout(reloadIfStillLost, 5_500);
 }
 
 function scheduleFallbackLost(canvas: HTMLCanvasElement): void {

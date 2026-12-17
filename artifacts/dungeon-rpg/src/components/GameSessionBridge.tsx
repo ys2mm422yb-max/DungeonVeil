@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type Ref } from 'react';
 import { saveEngineSession } from '../game/sessionStore';
 import { loadGame } from '../game/saveManager';
 import type { GameEngine } from '../game/runEngine';
@@ -64,7 +64,14 @@ function clearPostCombatHazards(engine: GameEngine): void {
   engine.state.damageNumbers = engine.state.damageNumbers.filter(number => !PLAYER_HAZARD_DAMAGE_PREFIXES.some(prefix => number.id.startsWith(prefix)));
 }
 
-export function GameSessionBridge({ getEngine, active }: { getEngine: () => GameEngine | null; active: boolean }) {
+export function GameSessionBridge({
+  getEngine, active, tutorialSuspended = false, tutorialResumeProtectionRef,
+}: {
+  getEngine: () => GameEngine | null;
+  active: boolean;
+  tutorialSuspended?: boolean;
+  tutorialResumeProtectionRef?: Ref<(engine: GameEngine) => void>;
+}) {
   const { language } = useLanguage();
   const getEngineRef = useRef(getEngine);
   const runtimeSystemsReadyRef = useRef(true);
@@ -342,11 +349,15 @@ export function GameSessionBridge({ getEngine, active }: { getEngine: () => Game
     };
   }, [active]);
 
-  return active ? <>
-    <MetaRewardBanner />
-    <RunRetentionOverlay />
-    <FirstWardenOverlay />
-    <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
-    <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} />
-  </> : null;
+  return <>
+    {active && <>
+      <MetaRewardBanner />
+      <RunRetentionOverlay />
+      <FirstWardenOverlay />
+      <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
+    </>}
+    {(active || tutorialSuspended) && (
+      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} resumeProtectionRef={tutorialResumeProtectionRef} />
+    )}
+  </>;
 }

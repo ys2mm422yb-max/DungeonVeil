@@ -273,7 +273,7 @@ test('Solo reports renderer recovery only after a live portrait canvas returns',
   await testInfo.attach('portrait-recovered-room', { path: screenshot, contentType: 'image/png' });
 });
 
-test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ page, context }, testInfo) => {
+async function verifyAbandonedSoloSave({ page, context }, testInfo, delayed = false) {
   test.skip(testInfo.project.name !== 'android-chromium', 'Deterministic native-context watchdog injection is covered on Android Chromium.');
   const origin = new URL(APP_URL).origin;
   await context.route('**/*', route => new URL(route.request().url()).origin === origin
@@ -284,7 +284,7 @@ test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ p
     sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
     const proof = window.soloEntryRecoveryProof = { rows: [], watchdogLoss: false, initial: null, replacement: null };
     window.addEventListener('dungeon-veil-renderer-lost', event => {
-      if (event.detail?.fallback) proof.watchdogLoss = true;
+      if (event.detail?.fallback) { proof.watchdogLoss = true; proof.watchdogLossAt = performance.now(); }
     });
     function sample(ready = false) {
       const state = window.__dungeonVeilRuntimeEvidence?.snapshot();
@@ -340,6 +340,14 @@ test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ p
   }), { timeout: 40_000 }).toBe(true);
   await expect(page.getByTestId('run-three-host')).not.toHaveAttribute('data-room-paint-ready-key', /^1:/);
   await page.getByTestId('run-pause-control').tap();
+  if (delayed) {
+    await expect(page.getByRole('button', { name: /Hauptmenü|Main Menu/i }).first()).toBeVisible();
+    // Cross the real emergency deadline while the user is still in Pause.
+    // If the document reloads, the probe loses its original run identity.
+    await expect.poll(() => page.evaluate(() => performance.now() -
+      (window.soloEntryRecoveryProof.watchdogLossAt ?? Infinity)), { timeout: 15_000 }).toBeGreaterThan(6_500);
+    expect(await page.evaluate(() => performance.getEntriesByType('navigation')[0]?.type)).toBe('navigate');
+  }
   await page.getByRole('button', { name: /Hauptmenü|Main Menu/i }).first().tap();
   const next = await page.evaluate(() => {
     const proof = window.soloEntryRecoveryProof;
@@ -363,4 +371,12 @@ test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ p
   await dash.tap();
   await expect(dash).not.toHaveAttribute('aria-label', /Dash bereit/i);
   await testInfo.attach('solo-entry-recovery-save-boundary', { body: JSON.stringify(rows), contentType: 'application/json' });
+}
+
+test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ page, context }, testInfo) => {
+  await verifyAbandonedSoloSave({ page, context }, testInfo);
+});
+
+test('Solo Pause stays actionable after a renderer recovery deadline', async ({ page, context }, testInfo) => {
+  await verifyAbandonedSoloSave({ page, context }, testInfo, true);
 });
