@@ -29,7 +29,38 @@ requireText(mechanics, /clearPendingHazards\(engine, state\)/, 'Pending room haz
 requireText(mechanics, /engine\.state\.roomClearReady \|\| !hasLivingEnemies\(engine\)/, 'Room-clear and living-enemy guards must share the final hazard cleanup path.');
 requireText(mechanics, /arc-warn-|forge-warn-/, 'Arc and forge warnings must be explicitly removable.');
 requireText(gameCanvas, /addEventListener\('webglcontextlost'/, 'GameCanvas must remain the single synchronous WebGL context-loss owner.');
-requireText(gameCanvas, /if \(recoveringRef\.current \|\| activeRendererRecoveryEpisode !== null\) return;/, 'The primary WebGL owner must ignore duplicate native loss delivery across overlapping canvas listeners.');
+if ([...gameCanvas.matchAll(/const handleContextLost = \(event: Event\) => \{/g)].length !== 1
+  || [...gameCanvas.matchAll(/addEventListener\('webglcontextlost', handleContextLost\b/g)].length !== 1) {
+  throw new Error('Exactly one registered native WebGL loss owner must use the guarded handler.');
+}
+const nativeLossHandler = gameCanvas.match(/const handleContextLost = \(event: Event\) => \{([\s\S]*?)\n    \};/)?.[1] ?? '';
+const nativeLossCode = nativeLossHandler.replace(/^\s*\/\/[^\n]*$/gm, '').replace(/\s+/g, ' ').trim();
+// Fail closed at the handler boundary rather than accepting a return in an unrelated branch.
+const existingEpisodeBoundary = [
+  'event.preventDefault();',
+  'const lostCanvas = event.currentTarget instanceof HTMLCanvasElement ? event.currentTarget : null;',
+  'if (lostCanvas && (!lostCanvas.isConnected || handledLostCanvasesRef.current.has(lostCanvas))) return;',
+  'if (recoveringRef.current || activeRendererRecoveryEpisode !== null) {',
+  'const episode = recoveryEpisodeRef.current;',
+  'if ( episode && activeRendererRecoveryEpisode === episode',
+  '&& recoveryNeedsPortraitPaintRef.current',
+  '&& lostCanvas === canvas && lostCanvas',
+  '&& recoveryAttemptsRef.current === 0 ) {',
+  'recoveryAttemptsRef.current = 1;',
+  'handledLostCanvasesRef.current.add(lostCanvas);',
+  'if (recoveryReadyTimerRef.current !== null) {',
+  'window.clearTimeout(recoveryReadyTimerRef.current);',
+  'recoveryReadyTimerRef.current = null;',
+  '} stopRecoveryPaintObserver(); scheduleNativeRemount(episode);',
+  '} return; }',
+].join(' ');
+const startEpisodeCode = nativeLossCode.slice(existingEpisodeBoundary.length).trim();
+if (!nativeLossCode.startsWith(existingEpisodeBoundary + ' ')
+  || !/^recoveryAttemptsRef\.current = 0; /.test(startEpisodeCode)
+  || [...startEpisodeCode.matchAll(/new CustomEvent\('dungeon-veil-room-preparing'/g)].length !== 1
+  || [...startEpisodeCode.matchAll(/new CustomEvent\('dungeon-veil-renderer-lost'/g)].length !== 1) {
+  throw new Error('The primary WebGL owner must reject stale or duplicate native loss and may remount only the current replacement once inside the same portrait recovery episode, without re-announcing the lifecycle.');
+}
 requireText(recovery, /WEBGL_lose_context/, 'The global renderer fallback must retain direct context restoration.');
 requireText(recovery, /dungeon-veil-room-preparing/, 'Renderer fallback must use the existing room save and input-freeze lifecycle.');
 requireText(recovery, /dungeon-veil-renderer-lost/, 'Renderer recovery must expose a diagnostic event.');
