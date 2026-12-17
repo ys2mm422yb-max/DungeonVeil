@@ -67,14 +67,76 @@ const regressionProjects = extractConfigProjects(regressionConfig);
 const completeRuntimeProjects = extractConfigProjects(completeRuntimeConfig);
 const smokeWorkflowProjects = extractWorkflowProjects(jobSection(regressionWorkflow, 'browser-smoke'));
 const regressionWorkflowProjects = extractWorkflowProjects(jobSection(regressionWorkflow, 'browser-regression'));
-const completeRuntimeWorkflowProjects = extractWorkflowProjects(jobSection(completeRuntimeWorkflow, 'complete-browser-evidence'));
+const supportedRuntimeProfiles = supportedProjects.map(project => ({
+  project, browser: project.endsWith('-webkit') ? 'webkit' : 'chromium',
+}));
+const runtimeEventGate = "github.event_name != 'pull_request' || github.event.pull_request.draft == false";
+const runtimePilotGate = "(github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.ref == 'fix/ci-android-tablet-runtime-cohorts' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '<!-- dungeon-veil-complete-runtime-tablet-cohorts-pilot:v1 -->'))";
+const runtimeAggregateName = "name: ${{ github.event_name == 'workflow_dispatch' && 'complete-tablet-aggregate (inactive manual run)' || github.event.pull_request.draft == true && 'complete-tablet-aggregate (Draft policy pilot)' || 'complete-browser-evidence (android-tablet-chromium, chromium)' }}";
+const workflowLine = (section, line) => section.split('\n').includes(`    ${line}`);
+const sameRuntimeProfiles = (actual, expected) =>
+  Array.isArray(actual) && actual.length === expected.length
+  && actual.every((value, i) => value && typeof value === 'object'
+    && Object.keys(value).length === 2
+    && value.project === expected[i].project && value.browser === expected[i].browser);
+
+async function validateRuntimeWorkflowRouting(workflow) {
+  const full = jobSection(workflow, 'complete-browser-evidence');
+  const shards = jobSection(workflow, 'complete-runtime-tablet-shard');
+  const aggregate = jobSection(workflow, 'complete-runtime-tablet-aggregate');
+  const contracts = jobSection(workflow, 'runtime-contracts');
+  const matrix = full.match(/^      matrix:\n([\s\S]*?)^    steps:/m)?.[1] ?? '';
+  if (!shards && !aggregate) {
+    // Traditional workflow: all four profiles in one static matrix.
+    const expected = '        include:\n' + supportedRuntimeProfiles.map(({project, browser}) =>
+      `          - project: ${project}\n            browser: ${browser}\n`).join('');
+    return matrix === expected;
+  }
+
+  // Split workflow: parse the two literal arrays used by the event route, not
+  // a generic list or comment. Tablets must occur only in the manual matrix.
+  const route = matrix.match(/^        include: \$\{\{ fromJSON\(github\.event_name == 'workflow_dispatch' && '(\[[^'\n]*\])' \|\| '(\[[^'\n]*\])'\) \}\}\n$/);
+  let manual, normal;
+  try {
+    if (!route) return false;
+    manual = JSON.parse(route[1]);
+    normal = JSON.parse(route[2]);
+  } catch {
+    return false;
+  }
+  if (!sameRuntimeProfiles(manual, supportedRuntimeProfiles)
+    || !sameRuntimeProfiles(normal, supportedRuntimeProfiles.slice(0, -1))) return false;
+
+  // Do not admit a standard tablet plus a split tablet, a single shard, the
+  // wrong browser profile, or a skipped/success-masked tablet aggregate.
+  const tabletScript = await read('../../../.github/scripts/complete-runtime-tablet-cohorts.py').catch(() => '');
+  return workflowLine(full, `if: ${runtimeEventGate}`)
+    && workflowLine(contracts, `if: ${runtimeEventGate} || ${runtimePilotGate}`)
+    && workflowLine(shards, "if: github.event_name != 'workflow_dispatch'")
+    && workflowLine(shards, 'needs: runtime-contracts')
+    && shards.match(/^      matrix:\n([\s\S]*?)^    steps:/m)?.[1] === '        cohort: [A, B]\n'
+    && shards.includes('install-playwright-deps-bounded.sh chromium')
+    && shards.includes('exec playwright install chromium')
+    && shards.includes('complete-runtime-tablet-cohorts.py run "$TABLET_COHORT"')
+    && tabletScript.includes("TABLET='android-tablet-chromium'")
+    && tabletScript.includes("'--project='+TABLET")
+    && workflowLine(aggregate, runtimeAggregateName)
+    && workflowLine(aggregate, 'needs: [runtime-contracts, complete-runtime-tablet-shard]')
+    && workflowLine(aggregate, `if: always() && !cancelled() && github.event_name != 'workflow_dispatch' && (${runtimeEventGate} || ${runtimePilotGate})`)
+    && aggregate.includes('complete-runtime-tablet-cohorts.py aggregate "$RUNNER_TEMP/runtime-tablet-shards"')
+    && aggregate.includes('test "$SHARD_RESULT" = success')
+    && aggregate.includes("if: steps.runtime-tests.outcome == 'failure'\n        run: exit 1")
+    && !/^    continue-on-error:/m.test(shards)
+    && !/^    continue-on-error:/m.test(aggregate);
+}
+const completeRuntimeRoutingValid = await validateRuntimeWorkflowRouting(completeRuntimeWorkflow);
 
 const checks = [
   [sameProjects(regressionProjects, supportedProjects), `regression config projects differ from the supported portrait matrix: ${regressionProjects.join(', ')}`],
   [sameProjects(completeRuntimeProjects, supportedProjects), `complete-runtime config projects differ from the supported portrait matrix: ${completeRuntimeProjects.join(', ')}`],
   [sameProjects(smokeWorkflowProjects, smokeProjects), `compact smoke workflow projects differ from the supported portrait phone pair: ${smokeWorkflowProjects.join(', ')}`],
   [sameProjects(regressionWorkflowProjects, supportedProjects), `full-game workflow projects differ from the supported portrait matrix: ${regressionWorkflowProjects.join(', ')}`],
-  [sameProjects(completeRuntimeWorkflowProjects, supportedProjects), `complete-runtime workflow projects differ from the supported portrait matrix: ${completeRuntimeWorkflowProjects.join(', ')}`],
+  [completeRuntimeRoutingValid, 'complete-runtime workflow projects or routes differ from the supported four-profile portrait gate'],
   [!unsupportedProjectPattern.test(regressionConfig) && !unsupportedProjectPattern.test(completeRuntimeConfig), 'browser configs still contain unsupported desktop or playable landscape projects'],
   [!unsupportedProjectPattern.test(regressionWorkflow) && !unsupportedProjectPattern.test(completeRuntimeWorkflow), 'browser workflows still contain unsupported desktop or playable landscape jobs'],
   [regressionConfig.includes('retries: 0') && completeRuntimeConfig.includes('retries: 0'), 'final browser evidence must fail on the first attempt without Playwright retries'],
@@ -175,3 +237,4 @@ if (failures.length) {
 }
 
 console.log('Final device gate passed: allowlisted contract/docs PRs may stop before install/build, unsafe Draft PRs retain one shared Pages build and compact phone smoke, and unsafe Ready PRs plus manual/target runs retain zero-retry evidence on all four portrait projects without desktop or playable landscape.');
+
