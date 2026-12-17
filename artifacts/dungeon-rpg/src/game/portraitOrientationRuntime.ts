@@ -27,7 +27,7 @@ function isOrientationDevice(): boolean {
   return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
 }
 
-function viewportIsLandscape(): boolean {
+export function viewportIsLandscape(): boolean {
   if (!isOrientationDevice()) return false;
   const viewport = window.visualViewport;
   const width = Math.max(1, Math.round(viewport?.width ?? window.innerWidth));
@@ -223,3 +223,4 @@ export function installPortraitOrientationRuntime(): () => void {
     screen.orientation?.removeEventListener?.('change', apply);
   };
 }
+
