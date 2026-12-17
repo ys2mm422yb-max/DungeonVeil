@@ -79,7 +79,7 @@ function updateDiagnostics(event: string, patch: Partial<RuntimeDiagnostics> = {
   } catch {}
 }
 
-export function GameCanvas({ gameState }: { gameState: GameState }) {
+export function GameCanvas({ gameState, onInitialGraphicsFailure }: { gameState: GameState; onInitialGraphicsFailure?: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const latestStateRef = useRef(gameState);
   latestStateRef.current = gameState;
@@ -391,7 +391,7 @@ export function GameCanvas({ gameState }: { gameState: GameState }) {
       data-testid="run-canvas-host"
       style={{ width: '100%', height: '100%', touchAction: 'none', WebkitUserSelect: 'none' }}
     >
-      <GameCanvasKayKit3D key={rendererGeneration} gameState={renderState} />
+      <GameCanvasKayKit3D key={rendererGeneration} gameState={renderState} onInitialGraphicsFailure={rendererGeneration === 0 ? onInitialGraphicsFailure : undefined} />
       <CombatFeedbackOverlay gameState={gameState} />
     </div>
   );
