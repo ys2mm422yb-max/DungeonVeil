@@ -17,6 +17,7 @@ export interface RunGameState {
   floor: number;
   chapter: number;
   map: DungeonMap;
+  roomRestartPresentation?: { chapter: number; floor: number; revision: number };
   inDungeon: boolean;
   player: Player;
   enemies: Enemy[];

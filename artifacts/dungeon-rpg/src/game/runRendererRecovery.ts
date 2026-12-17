@@ -1,3 +1,5 @@
+import { isSoloEntryPresentationHeld, SOLO_ENTRY_REARM_EVENT } from './runPortraitPresentation';
+
 const RUN_HOST_SELECTOR = '[data-testid="run-three-host"]';
 const PRIMARY_RECOVERY_GRACE_MS = 5_000;
 const NATIVE_CONTEXT_LOST_EVENT_GRACE_MS = 100;
@@ -14,6 +16,8 @@ let restoreTimer = 0;
 let reloadTimer = 0;
 let lostSince = 0;
 let fallbackActive = false;
+let soloPaintObserver: MutationObserver | null = null;
+let soloEntryRecovery: { host: Element; lostCanvas: HTMLCanvasElement } | null = null;
 let primaryRecoveryStartedAt = 0;
 
 function runRendererIsMounted(): boolean {
@@ -27,6 +31,8 @@ function clearFallbackProbe(): void {
 
 function clearRecoveryTimers(): void {
   clearFallbackProbe();
+  soloPaintObserver?.disconnect();
+  soloPaintObserver = null;
   if (restoreTimer) window.clearTimeout(restoreTimer);
   if (reloadTimer) window.clearTimeout(reloadTimer);
   restoreTimer = 0;
@@ -50,6 +56,7 @@ function markRecovering(reason: string): void {
 function markRestored(reason: string): void {
   clearRecoveryTimers();
   fallbackActive = false;
+  soloEntryRecovery = null;
   lostSince = 0;
   // Keep the primary-recovery grace window alive after the ready signal. On
   // Android Chromium the replacement canvas can briefly report a lost context
@@ -62,13 +69,49 @@ function markRestored(reason: string): void {
   html.dataset.dungeonVeilRendererRecoveredAt = String(Date.now());
 }
 
+function finishSoloEntryRecoveryOnPaint(): void {
+  const recovery = soloEntryRecovery;
+  if (!recovery?.host.isConnected || !isSoloEntryPresentationHeld()
+    || document.documentElement.dataset.dungeonVeilOrientation === 'blocked') return;
+  const roomHost = recovery.host.querySelector<HTMLElement>(RUN_HOST_SELECTOR);
+  const canvas = roomHost?.querySelector('canvas');
+  const gl = canvas && contextFor(canvas);
+  const key = roomHost?.dataset.roomPaintReadyKey;
+  if (!key || !canvas?.isConnected || canvas === recovery.lostCanvas
+    || canvas.dataset.runFrameOrientation !== undefined || !gl || gl.isContextLost()
+    || roomHost?.dataset.roomPaintExpectedKey !== key) return;
+  const floor = Number(key.split(':')[1]);
+  if (!Number.isSafeInteger(floor) || floor < 1) return;
+  markRestored('webgl-watchdog-solo-entry-painted');
+  window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', {
+    detail: { key, floor, recovered: true, reason: 'webgl-watchdog-solo-entry-painted', fallback: true },
+  }));
+}
+
 function announceFallbackLost(canvas: HTMLCanvasElement, reason: string): void {
   if (!runRendererIsMounted() || fallbackActive || primaryRecoveryHasGrace()) return;
   fallbackActive = true;
+  const stage = canvas.closest('[data-testid="run-canvas-host"]');
+  soloEntryRecovery = isSoloEntryPresentationHeld() && stage ? { host: stage, lostCanvas: canvas } : null;
   lostSince = performance.now();
   markRecovering(reason);
   window.dispatchEvent(new CustomEvent('dungeon-veil-room-preparing', { detail: { rendererRecovery: true, reason, fallback: true } }));
   window.dispatchEvent(new CustomEvent('dungeon-veil-renderer-lost', { detail: { reason, fallback: true } }));
+
+  if (soloEntryRecovery) {
+    // KayKit's normal event is guarded during recovery. Observe the actual
+    // two-frame marker and emit a separate verified event for the new canvas.
+    soloPaintObserver = new MutationObserver(finishSoloEntryRecoveryOnPaint);
+    soloPaintObserver.observe(soloEntryRecovery.host, {
+      attributes: true, childList: true, subtree: true,
+      attributeFilter: ['data-room-paint-ready-key', 'data-room-paint-expected-key', 'data-run-frame-orientation'],
+    });
+    soloPaintObserver.observe(document.documentElement, {
+      attributes: true, attributeFilter: ['data-dungeon-veil-orientation'],
+    });
+    // Replace the canvas immediately. A browser need not restore the old one.
+    window.dispatchEvent(new Event(SOLO_ENTRY_REARM_EVENT));
+  }
 
   const gl = contextFor(canvas);
   const extension = gl?.getExtension('WEBGL_lose_context');
@@ -104,6 +147,8 @@ function scheduleFallbackLost(canvas: HTMLCanvasElement): void {
 }
 
 function announceFallbackRestored(reason: string): void {
+  // During entry the matching replacement paint, not WebGL availability, completes recovery.
+  if (soloEntryRecovery) return;
   markRestored(reason);
   window.dispatchEvent(new Event('resize'));
   requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -112,6 +157,15 @@ function announceFallbackRestored(reason: string): void {
 }
 
 function discoverCanvas(): void {
+  if (soloEntryRecovery && !soloEntryRecovery.host.isConnected) {
+    // Recovery belongs to the stage that initiated it, not to the next run.
+    clearRecoveryTimers();
+    soloEntryRecovery = null;
+    fallbackActive = false;
+    lostSince = 0;
+    delete document.documentElement.dataset.dungeonVeilRendererState;
+    delete document.documentElement.dataset.dungeonVeilRendererReason;
+  }
   boundCanvas = document.querySelector(`${RUN_HOST_SELECTOR} canvas`) as HTMLCanvasElement | null;
 }
 

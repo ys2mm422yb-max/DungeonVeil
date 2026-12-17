@@ -12,6 +12,7 @@ import { createKayKitLootVisual } from './kaykitLoot3D';
 import { loadKayKitManifest } from './kaykitManifest3D';
 import { loadMetaProgression } from '../game/metaStoreV4';
 import { resolveEquippedPlayerBody } from '../game/equippedPlayerBody';
+import { currentSoloRestartRevision, runRoomPaintKey, setRunPortraitPresentationPending } from '../game/runPortraitPresentation';
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
 const GLTF_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js';
@@ -95,6 +96,8 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
     let resizeObserver: ResizeObserver | null = null;
     let lastRenderWidth = 0;
     let lastRenderHeight = 0;
+    let lastFrameWasLandscape = false;
+    let portraitPresentationFrames = 0;
 
     const enemyVisuals = new Map<string, KayKitEnemyVisual>();
     const enemyFallbacks = new Map<string, any>();
@@ -226,7 +229,7 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
     };
 
     const buildRoom = (state: GameState) => {
-      const key = `${state.chapter}:${state.floor}:${state.map.width}x${state.map.height}`;
+      const key = runRoomPaintKey(state);
       if (key === lastRoomKey || key === pendingRoomKey) return;
       pendingRoomKey = key;
       host.dataset.roomPaintExpectedKey = key;
@@ -248,7 +251,7 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
 
       Promise.all([room.userData?.ready ?? Promise.resolve(), theme.userData?.ready ?? Promise.resolve()]).then(() => {
         const live = stateRef.current;
-        const liveKey = `${live.chapter}:${live.floor}:${live.map.width}x${live.map.height}`;
+        const liveKey = runRoomPaintKey(live);
         if (disposed || generation !== roomGeneration || liveKey !== key) {
           clearRoomPaintState(key);
           room.userData?.dispose?.();
@@ -274,12 +277,10 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
           disposeObject(previous);
         }
 
-        window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', { detail: { key, floor: live.floor } }));
       }).catch(error => {
-        if (generation === roomGeneration) {
-          pendingRoomKey = '';
-          clearRoomPaintState(key);
-        }
+        if (disposed || generation !== roomGeneration || runRoomPaintKey(stateRef.current) !== key) return;
+        pendingRoomKey = '';
+        clearRoomPaintState(key);
         console.error('KayKit atomic room build failed', error);
         window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', { detail: { key, floor: state.floor, failed: true } }));
       });
@@ -980,6 +981,7 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
       playerRig.update(TERMINAL_DEATH_POSE_SECONDS);
       renderer.render(scene, camera);
       terminalFrameRendered = true;
+      setRunPortraitPresentationPending(renderer.domElement as HTMLCanvasElement, false);
       host.dataset.terminalRenderMode = 'frozen-final-pose';
       host.dataset.terminalRenderFrames = '1';
       return true;
@@ -1046,13 +1048,57 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
         updateRunCamera(camera, cameraGoal, playerX, playerZ, state.roomClearReady);
       }
       renderer.render(scene, camera);
-      if (roomPaintRoot === roomRoot && roomPaintKey && host.dataset.roomPaintExpectedKey === roomPaintKey) {
+      // A lost context may return from render without painting anything. Keep
+      // both the orientation hold and room-ready provenance intact in that case.
+      if (renderer.getContext().isContextLost()) {
+        roomPaintPresentationFrames = 0;
+        raf = requestAnimationFrame(renderLoop);
+        return;
+      }
+      if (IS_MOBILE) {
+        const landscapeFrame = lastRenderWidth > lastRenderHeight;
+        if (landscapeFrame !== lastFrameWasLandscape) {
+          lastFrameWasLandscape = landscapeFrame;
+          const canvas = renderer.domElement as HTMLCanvasElement;
+          if (landscapeFrame) {
+            portraitPresentationFrames = 0;
+            canvas.dataset.runFrameOrientation = 'landscape';
+            setRunPortraitPresentationPending(canvas, true);
+          } else if (IS_IOS) {
+            // Let WebKit compose the resized canvas while the non-occluding veil marker stays.
+            portraitPresentationFrames = 2;
+            canvas.dataset.runFrameOrientation = 'portrait-presenting';
+          } else {
+            delete canvas.dataset.runFrameOrientation;
+            setRunPortraitPresentationPending(canvas, false);
+          }
+        } else if (!landscapeFrame && portraitPresentationFrames > 0) {
+          portraitPresentationFrames -= 1;
+          if (portraitPresentationFrames === 0) {
+            const canvas = renderer.domElement as HTMLCanvasElement;
+            delete canvas.dataset.runFrameOrientation;
+            setRunPortraitPresentationPending(canvas, false);
+          }
+        }
+      }
+      const restartActorsPaintable = !currentSoloRestartRevision(state) || state.enemies.every(enemy =>
+        enemy.isDead || Boolean(enemyVisuals.get(enemy.id)?.root.visible || enemyFallbacks.get(enemy.id)?.visible),
+      );
+      if (restartActorsPaintable && roomPaintRoot === roomRoot && roomPaintKey && host.dataset.roomPaintExpectedKey === roomPaintKey) {
         roomPaintPresentationFrames += 1;
         if (roomPaintPresentationFrames >= 2) {
+          const paintedKey = roomPaintKey;
           host.dataset.roomPaintReadyKey = roomPaintKey;
           roomPaintPresentationFrames = 0;
           roomPaintRoot = null;
           roomPaintKey = '';
+          // Do not resume the engine based on scene attachment alone. A blocked
+          // orientation can still defer this ready event after the room is painted.
+          const live = stateRef.current;
+          const liveKey = runRoomPaintKey(live);
+          if (!gameover && lastRoomKey === paintedKey && liveKey === paintedKey) {
+            window.dispatchEvent(new CustomEvent('dungeon-veil-room-ready', { detail: { key: paintedKey, floor: live.floor } }));
+          }
         }
       } else {
         roomPaintPresentationFrames = 0;
@@ -1165,6 +1211,7 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
       if (portal) disposeObject(portal);
       if (playerPulse) disposeObject(playerPulse);
       if (playerRig?.root) disposeObject(playerRig.root);
+      if (renderer?.domElement) setRunPortraitPresentationPending(renderer.domElement as HTMLCanvasElement, false);
       renderer?.dispose?.();
       renderer?.domElement?.remove?.();
       delete host.dataset.equippedArmor;

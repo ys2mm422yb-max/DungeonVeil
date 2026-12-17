@@ -1,4 +1,5 @@
 import { GameEngine } from './runEngine';
+import { isSoloEntryPresentationHeld } from './runPortraitPresentation';
 
 type PatchedGameEnginePrototype = typeof GameEngine.prototype & {
   __dungeonVeilStableRecoveryBaselineInstalled?: boolean;
@@ -13,10 +14,11 @@ type RecoveryDetail = {
 const RETAINED_NOOP_UPDATE_LIMIT = 1;
 
 let activeEngine: GameEngine | null = null;
+let sampledState: GameEngine["state"] | null = null;
 let preUpdateHp: number | null = null;
 let retainedPreMutationHp: number | null = null;
 let retainedNoopUpdates = 0;
-let recoveryHeldHp: number | null = null;
+let recoveryHold: { state: GameEngine["state"]; hp: number } | null = null;
 let recoveryHoldFrame = 0;
 
 function isRendererRecoveryEvent(event: Event) {
@@ -28,7 +30,10 @@ function isRendererRecoveryEvent(event: Event) {
 }
 
 function restoreStablePreRecoveryHp(event: Event) {
-  if (!isRendererRecoveryEvent(event) || !activeEngine || preUpdateHp === null) return;
+  if (!isRendererRecoveryEvent(event) || !activeEngine || sampledState !== activeEngine.state || preUpdateHp === null) return;
+  // No combat update has occurred after a gated Solo entry. Pre-update HP can
+  // belong to the menu or prior run and must not overwrite newly loaded HP.
+  if (isSoloEntryPresentationHeld()) return;
   const liveHp = activeEngine.state.player.hp;
   // Preserve the original boundary contract: prefer the retained pre-mutation
   // baseline, then fall back to the last pre-update HP when no mutation baseline
@@ -42,31 +47,42 @@ function restoreStablePreRecoveryHp(event: Event) {
   }
 }
 
+function clearRecoveryHold() {
+  recoveryHold = null;
+  if (recoveryHoldFrame) window.cancelAnimationFrame(recoveryHoldFrame);
+  recoveryHoldFrame = 0;
+}
+
 function restoreHeldHp() {
-  if (!activeEngine || recoveryHeldHp === null) return;
+  if (!recoveryHold) return;
+  if (!activeEngine || recoveryHold.state !== activeEngine.state) {
+    // Continue/new-run replaces the authoritative state, even in the same engine.
+    // Never carry HP from an abandoned recovery across that boundary.
+    clearRecoveryHold();
+    return;
+  }
   const liveHp = activeEngine.state.player.hp;
-  if (Number.isFinite(liveHp) && liveHp !== recoveryHeldHp) {
-    activeEngine.state.player.hp = recoveryHeldHp;
+  if (Number.isFinite(liveHp) && liveHp !== recoveryHold.hp) {
+    activeEngine.state.player.hp = recoveryHold.hp;
   }
 }
 
 function keepRecoveryHpFrozen() {
   recoveryHoldFrame = 0;
-  if (recoveryHeldHp === null) return;
   restoreHeldHp();
-  recoveryHoldFrame = window.requestAnimationFrame(keepRecoveryHpFrozen);
+  if (recoveryHold) recoveryHoldFrame = window.requestAnimationFrame(keepRecoveryHpFrozen);
 }
 
 function beginStableRecoveryHpHold(event: Event) {
-  if (!isRendererRecoveryEvent(event) || !activeEngine || preUpdateHp === null) return;
+  if (!isRendererRecoveryEvent(event) || !activeEngine) return;
+  const state = activeEngine.state;
+  if (sampledState !== state && !isSoloEntryPresentationHeld()) return;
+  if (recoveryHold && recoveryHold.state !== state) clearRecoveryHold();
 
-  // The original recovery listener restores the proven boundary first. Multiple
-  // lifecycle events may describe the same recovery, so the first held value
-  // remains authoritative until room-ready and later events cannot rebase it.
-  if (recoveryHeldHp === null) {
-    const restoredHp = activeEngine.state.player.hp;
-    if (!Number.isFinite(restoredHp)) return;
-    recoveryHeldHp = restoredHp;
+  // Multiple events may describe the same recovery. Keep the first same-run HP.
+  if (!recoveryHold) {
+    if (!Number.isFinite(state.player.hp)) return;
+    recoveryHold = { state, hp: state.player.hp };
   } else {
     restoreHeldHp();
   }
@@ -76,9 +92,7 @@ function beginStableRecoveryHpHold(event: Event) {
 
 function endStableRecoveryHpHold() {
   restoreHeldHp();
-  recoveryHeldHp = null;
-  if (recoveryHoldFrame) window.cancelAnimationFrame(recoveryHoldFrame);
-  recoveryHoldFrame = 0;
+  clearRecoveryHold();
 }
 
 export function installRendererRecoveryStableBaseline() {
@@ -91,6 +105,12 @@ export function installRendererRecoveryStableBaseline() {
   const originalUpdate = prototype.update;
   prototype.update = function patchedStableRecoveryUpdate(timestamp: number) {
     activeEngine = this;
+    if (recoveryHold && recoveryHold.state !== this.state) clearRecoveryHold();
+    if (sampledState !== this.state) {
+      sampledState = this.state;
+      retainedPreMutationHp = null;
+      retainedNoopUpdates = 0;
+    }
     const beforeHp = this.state.player.hp;
     preUpdateHp = this.state.player.hp;
     const result = originalUpdate.call(this, timestamp);
@@ -99,8 +119,8 @@ export function installRendererRecoveryStableBaseline() {
     // The normal Game loop is paused during renderer recovery, but asynchronous
     // runtime effects can still resolve after the recovery boundary. Keep the
     // authoritative HP frozen until the matching room-ready lifecycle resumes play.
-    if (recoveryHeldHp !== null) {
-      if (Number.isFinite(afterHp) && afterHp !== recoveryHeldHp) this.state.player.hp = recoveryHeldHp;
+    if (recoveryHold?.state === this.state) {
+      if (Number.isFinite(afterHp) && afterHp !== recoveryHold.hp) this.state.player.hp = recoveryHold.hp;
       return result;
     }
 
