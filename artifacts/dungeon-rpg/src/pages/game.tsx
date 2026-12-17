@@ -649,6 +649,16 @@ export default function Game() {
       const key = runRoomPaintKey(engine.state);
       pendingSoloRestartKeyRef.current = { engine, key };
       setSoloRestartPresentationHold(true);
+      const entry = pendingSoloEntryEngineRef.current;
+      const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="run-three-host"] canvas');
+      if (entry?.engine === engine &&
+          document.documentElement.dataset.dungeonVeilRendererReason === 'webgl-context-watchdog' &&
+          canvas?.getContext('webgl2')?.isContextLost()) {
+        // This restart replaces the still-lost entry stage. The abandoned
+        // stage's watchdog must not reload the new room under its own deadline.
+        entry.rejectedCanvases.add(canvas);
+        setSoloStageGeneration(generation => generation + 1);
+      }
       window.dispatchEvent(new CustomEvent('dungeon-veil-room-preparing', { detail: { key, floor, owner: 'game-solo-restart' } }));
     }
     engine.restartCurrentRoom();

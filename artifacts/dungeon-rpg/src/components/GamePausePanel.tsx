@@ -68,7 +68,7 @@ export function GamePausePanel(props: GamePausePanelProps) {
   };
 
   return (
-    <div ref={panelRef} className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto bg-black/80 px-5 py-5 backdrop-blur-sm" data-ui-control>
+    <div ref={panelRef} data-dungeon-veil-run-pause-menu className="fixed inset-0 z-50 flex flex-col items-center justify-center overflow-y-auto bg-black/80 px-5 py-5 backdrop-blur-sm" data-ui-control>
       <div className="w-full max-w-sm rounded-[26px] border border-white/10 bg-[#0a0908]/95 p-5 shadow-2xl">
         <h2 className="text-center font-serif text-4xl tracking-widest text-white">{props.paused}</h2>
         <p className="mt-2 text-center font-mono text-[10px] tracking-widest text-white/35">{props.gameState.player.playerName} · {props.classNameText} · {de ? 'RAUM' : 'ROOM'} {props.gameState.floor}/{CHAPTER_ROOMS}</p>
