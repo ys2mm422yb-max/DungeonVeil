@@ -509,33 +509,36 @@ jobs:
         if: steps.product-tests.outcome == 'success'
         shell: bash
         run: |
-          set -uo pipefail
-          declare -a pngs=()
-          mapfile -d '' -t pngs < <(find artifacts/dungeon-rpg/test-results -type f -name '*.png' -print0) || true
-          for png in "${pngs[@]}"; do
+          set -euo pipefail
+          workers=1
+          if [[ "${BROWSER_PROJECT:-}" == android-tablet-chromium ]]; then
+            workers=2
+          fi
+          compact_png(){
+            local png="$1" tmp before_size before_pixels filtered_tmp filtered_size mixed_size after_pixels after_size
             if [[ ! -f "$png" ]]; then
               echo "::warning file=$png::Skipping PNG compaction because the source file disappeared."
-              continue
+              return 0
             fi
             tmp=""
             if ! tmp="$(mktemp --suffix=.png)"; then
               echo "::warning file=$png::Skipping PNG compaction because temporary file creation failed."
-              continue
+              return 0
             fi
             if ! before_size="$(stat -c '%s' "$png")"; then
               echo "::warning file=$png::Skipping PNG compaction because source size lookup failed."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             if ! before_pixels="$(ffmpeg -hide_banner -loglevel error -i "$png" -vf format=rgba -f framemd5 - | tail -n 1)"; then
               echo "::warning file=$png::Skipping PNG compaction because canonical decode failed."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             if ! ffmpeg -hide_banner -loglevel error -y -i "$png" -frames:v 1 -c:v png -compression_level 9 -pred mixed "$tmp"; then
               echo "::warning file=$png::Skipping PNG compaction because lossless re-encode failed."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             filtered_tmp=""
             if filtered_tmp="$(mktemp --suffix=.png)"; then
@@ -555,29 +558,32 @@ jobs:
             if ! after_pixels="$(ffmpeg -hide_banner -loglevel error -i "$tmp" -vf format=rgba -f framemd5 - | tail -n 1)"; then
               echo "::warning file=$png::Skipping PNG compaction because compacted decode failed."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             if [[ "$before_pixels" != "$after_pixels" ]]; then
               echo "::warning file=$png::Skipping PNG compaction because decoded RGBA pixels differ."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             if ! after_size="$(stat -c '%s' "$tmp")"; then
               echo "::warning file=$png::Skipping PNG compaction because compacted size lookup failed."
               rm -f "$tmp" || true
-              continue
+              return 0
             fi
             if (( after_size < before_size )); then
               if ! mv "$tmp" "$png"; then
                 echo "::warning file=$png::Skipping PNG compaction because replacement failed."
                 rm -f "$tmp" || true
-                continue
+                return 0
               fi
             else
               rm -f "$tmp" || true
             fi
-          done
-          exit 0
+            return 0
+          }
+          export -f compact_png
+          find artifacts/dungeon-rpg/test-results -type f -name '*.png' -print0 | \
+            xargs -0 -r -n 1 -P "$workers" bash -u -o pipefail -c 'compact_png "$1"' _
       - name: Upload compact product result manifest
         if: always()
         uses: actions/upload-artifact@v4
