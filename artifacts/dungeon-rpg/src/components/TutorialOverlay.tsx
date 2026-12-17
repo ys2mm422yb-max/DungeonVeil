@@ -5,6 +5,7 @@ import { completeTutorial, shouldShowTutorial } from '../game/tutorialState';
 type Props = {
   getEngine: () => GameEngine | null;
   language: 'de' | 'en';
+  suspended?: boolean;
 };
 
 type TutorialStep = {
@@ -62,7 +63,7 @@ const STEPS: TutorialStep[] = [
   },
 ];
 
-export function TutorialOverlay({ getEngine, language }: Props) {
+export function TutorialOverlay({ getEngine, language, suspended = false }: Props) {
   const de = language === 'de';
   const [open, setOpen] = useState(() => shouldShowTutorial());
   const [step, setStep] = useState(0);
@@ -83,7 +84,7 @@ export function TutorialOverlay({ getEngine, language }: Props) {
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || suspended) return;
     const timer = window.setInterval(() => {
       const engine = getEngine();
       const player = engine?.state.player;
@@ -104,10 +105,10 @@ export function TutorialOverlay({ getEngine, language }: Props) {
       }
     }, 90);
     return () => window.clearInterval(timer);
-  }, [getEngine, open, step]);
+  }, [getEngine, open, step, suspended]);
 
   const copy = useMemo(() => STEPS[step] ?? STEPS[0], [step]);
-  if (!open) return null;
+  if (!open || suspended) return null;
 
   const finish = () => {
     completeTutorial();

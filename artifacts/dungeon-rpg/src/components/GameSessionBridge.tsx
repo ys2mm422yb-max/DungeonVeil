@@ -64,7 +64,13 @@ function clearPostCombatHazards(engine: GameEngine): void {
   engine.state.damageNumbers = engine.state.damageNumbers.filter(number => !PLAYER_HAZARD_DAMAGE_PREFIXES.some(prefix => number.id.startsWith(prefix)));
 }
 
-export function GameSessionBridge({ getEngine, active }: { getEngine: () => GameEngine | null; active: boolean }) {
+export function GameSessionBridge({
+  getEngine, active, tutorialSuspended = false,
+}: {
+  getEngine: () => GameEngine | null;
+  active: boolean;
+  tutorialSuspended?: boolean;
+}) {
   const { language } = useLanguage();
   const getEngineRef = useRef(getEngine);
   const runtimeSystemsReadyRef = useRef(true);
@@ -342,11 +348,15 @@ export function GameSessionBridge({ getEngine, active }: { getEngine: () => Game
     };
   }, [active]);
 
-  return active ? <>
-    <MetaRewardBanner />
-    <RunRetentionOverlay />
-    <FirstWardenOverlay />
-    <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
-    <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} />
-  </> : null;
+  return <>
+    {active && <>
+      <MetaRewardBanner />
+      <RunRetentionOverlay />
+      <FirstWardenOverlay />
+      <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
+    </>}
+    {(active || tutorialSuspended) && (
+      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} />
+    )}
+  </>;
 }

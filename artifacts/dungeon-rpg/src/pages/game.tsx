@@ -691,10 +691,12 @@ export default function Game() {
   }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
+  const tutorialSuspended = (uiState === 'game' && gameState?.status === 'paused')
+    || (uiState === 'settings' && settingsReturnRef.current === 'game');
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
-      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} />
+      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} tutorialSuspended={tutorialSuspended} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
         context={duoContext}
