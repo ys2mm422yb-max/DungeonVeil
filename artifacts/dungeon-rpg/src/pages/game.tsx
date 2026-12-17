@@ -49,7 +49,7 @@ const ACTIVE_RUN_SESSION_KEY = 'dungeon-veil-active-run-session';
 const RUN_ENTRY_PRELOAD_ATTEMPTS = 4;
 const RUN_ENTRY_PRELOAD_DEADLINE_MS = 8_000;
 
-type UiState = 'lang_select' | 'main_menu' | 'run_name' | 'settings' | 'credits' | 'veil_chamber' | 'codex' | 'game';
+type UiState = 'lang_select' | 'main_menu' | 'run_name' | 'settings' | 'credits' | 'veil_chamber' | 'codex' | 'game' | 'graphics_unavailable';
 type MoveVector = { x: number; y: number };
 type KeyState = { up: boolean; down: boolean; left: boolean; right: boolean };
 type PlayerDeathEventDetail = { dead?: boolean; gameState?: GameState; transitionStartedAt?: number };
@@ -153,7 +153,8 @@ function connectionLabel(status: CoopRealtimeStatus, language: string, remote: C
 
 const TerminalStableCombatStage = React.memo(
   CombatStage,
-  (previous, next) => previous.gameState === next.gameState && previous.remotePlayer === next.remotePlayer,
+  (previous, next) => previous.gameState === next.gameState && previous.remotePlayer === next.remotePlayer
+    && previous.onInitialGraphicsFailure === next.onInitialGraphicsFailure,
 );
 
 function TerminalDeathOverlay({ gameState, onRetry, onMainMenu }: { gameState: GameState | null; onRetry: () => void; onMainMenu: () => void }) {
@@ -204,12 +205,14 @@ export default function Game() {
   const resumeSessionOnBootRef = useRef(hasActiveRunSession());
   const roomVisualReadyRef = useRef(true);
   const pendingSoloEntryEngineRef = useRef<{engine: GameEngine; rejectedCanvases: WeakSet<HTMLCanvasElement>} | null>(null);
+  const failedSoloGraphicsEntryRef = useRef(false);
   const [soloStageGeneration, setSoloStageGeneration] = useState(0);
   const clearPendingSoloEntry = useCallback(() => {
     pendingSoloEntryEngineRef.current = null;
     setSoloEntryPresentationHold(false);
   }, []);
   const enterSoloWaitingForPaint = useCallback((engine: GameEngine, enter: () => void) => {
+    failedSoloGraphicsEntryRef.current = false;
     const wasReady = roomVisualReadyRef.current;
     roomVisualReadyRef.current = false;
     const rejectedCanvases = new WeakSet<HTMLCanvasElement>();
@@ -611,6 +614,31 @@ export default function Game() {
     });
   }, [clearPendingSoloEntry, clearPendingSoloRestart, clearTerminalGameState, resetMovement, runContext, saveCurrentGame]);
 
+  const canAutosaveRun = useCallback(() => isDuoRun(runContextRef.current) ||
+    (!pendingSoloEntryEngineRef.current && !failedSoloGraphicsEntryRef.current), []);
+
+  const handleGraphicsUnavailableBack = useCallback(() => {
+    // Do not save an engine that never presented its loaded checkpoint.
+    clearPendingSoloEntry();
+    clearPendingSoloRestart();
+    setUiState('main_menu');
+  }, [clearPendingSoloEntry, clearPendingSoloRestart]);
+
+  const handleInitialGraphicsFailure = useCallback(() => {
+    const pending = pendingSoloEntryEngineRef.current;
+    if (!pending || pending.engine !== engineRef.current || pendingSoloRestartKeyRef.current ||
+        isDuoRun(runContextRef.current)) return;
+    // Block existing pagehide/visibility/autosave callbacks before React
+    // unmounts the bridge. Do not signal room readiness or write a checkpoint.
+    failedSoloGraphicsEntryRef.current = true;
+    roomVisualReadyRef.current = false;
+    markActiveRun(false);
+    resetMovement();
+    setRoomPreparing(false);
+    window.dispatchEvent(new Event('dungeon-veil-solo-entry-graphics-unavailable'));
+    setUiState(current => current === 'game' ? 'graphics_unavailable' : current);
+  }, [resetMovement]);
+
   const handleSettingsBack = useCallback(() => {
     const returnTo = settingsReturnRef.current;
     if (returnTo === 'game' && engineRef.current) { engineRef.current.state.status = 'paused'; setGameState({ ...engineRef.current.state }); }
@@ -708,7 +736,7 @@ export default function Game() {
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
-      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} />
+      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} canAutosaveRun={canAutosaveRun} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
         context={duoContext}
@@ -729,8 +757,23 @@ export default function Game() {
       {uiState === 'credits' && <CreditsScreen onBack={handleMainMenu} />}
       {uiState === 'veil_chamber' && <VeilChamberScreen onBack={() => setUiState('main_menu')} />}
       {uiState === 'codex' && <CodexScreen onBack={() => setUiState('main_menu')} />}
+      {uiState === 'graphics_unavailable' && (
+        <main className="absolute inset-0 grid place-items-center overflow-auto px-6 py-8 text-center text-[#f4ead5]">
+          <section aria-labelledby="run-graphics-unavailable-heading" className="w-full max-w-sm rounded-2xl border border-amber-200/30 bg-[#171512] p-6">
+            <h1 id="run-graphics-unavailable-heading" className="font-serif text-xl">
+              {language === 'de' ? '3D-Grafik konnte nicht starten' : '3D graphics could not start'}
+            </h1>
+            <p className="mt-3 text-sm text-amber-100/85">
+              {language === 'de' ? 'Prüfe, ob dein Browser WebGL unterstützt oder versuche es in einem anderen Browser.' : 'Check whether your browser supports WebGL or try another browser.'}
+            </p>
+            <button type="button" autoFocus onClick={handleGraphicsUnavailableBack} className="mt-5 min-h-11 w-full rounded-lg border border-amber-200/50 bg-amber-100/10 px-4 py-2 text-sm font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-200">
+              {language === 'de' ? 'ZUM HAUPTMENÜ' : 'BACK TO MAIN MENU'}
+            </button>
+          </section>
+        </main>
+      )}
       {uiState === 'game' && gameState && <>
-        <TerminalStableCombatStage key={soloStageGeneration} gameState={gameState} remotePlayer={duoContext ? remotePlayer : null} />
+        <TerminalStableCombatStage key={soloStageGeneration} gameState={gameState} remotePlayer={duoContext ? remotePlayer : null} onInitialGraphicsFailure={duoContext ? undefined : handleInitialGraphicsFailure} />
         {duoContext && <div data-testid="coop-run-connection" data-status={coopStatus} className={`pointer-events-none absolute left-1/2 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-40 -translate-x-1/2 rounded-full border px-3 py-1.5 text-[6px] font-black uppercase tracking-[.16em] backdrop-blur-md ${coopStatus === 'connected' ? 'border-cyan-200/22 bg-cyan-950/55 text-cyan-50/86' : 'border-amber-200/20 bg-black/68 text-amber-100/76'}`}>{connectionLabel(coopStatus, language, remotePlayer)} · SEED {duoContext.runSeed}</div>}
         {roomPreparing && <div className="pointer-events-none absolute left-1/2 top-[31%] z-40 -translate-x-1/2 rounded-full border border-violet-300/25 bg-black/72 px-4 py-2 text-[9px] font-black tracking-[.28em] text-violet-100/80 backdrop-blur-md">RAUM WIRD AUFGEBAUT…</div>}
         {gameState.status === 'levelup' && <LevelUpScreen choices={gameState.upgradeChoices} runSkills={gameState.runSkills} onSelect={handleLevelUpSelect} />}

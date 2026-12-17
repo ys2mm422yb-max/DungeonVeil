@@ -188,6 +188,12 @@ export function GlobalLoadingLayer() {
       finish(detail.key);
     };
 
+    const handleEntryGraphicsUnavailable = () => {
+      const current = activeRef.current;
+      if (current) clearTransition(current.key);
+    };
+
+    window.addEventListener('dungeon-veil-solo-entry-graphics-unavailable', handleEntryGraphicsUnavailable);
     window.addEventListener('dungeon-veil-room-preparing', handlePreparing);
     window.addEventListener('dungeon-veil-room-ready', handleReady);
     return () => {
@@ -196,6 +202,7 @@ export function GlobalLoadingLayer() {
       clearTimer(safetyTimerRef);
       activeRef.current = null;
       delete document.documentElement.dataset.dungeonVeilRoomLoading;
+      window.removeEventListener('dungeon-veil-solo-entry-graphics-unavailable', handleEntryGraphicsUnavailable);
       window.removeEventListener('dungeon-veil-room-preparing', handlePreparing);
       window.removeEventListener('dungeon-veil-room-ready', handleReady);
     };
