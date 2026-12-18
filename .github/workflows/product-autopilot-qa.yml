@@ -511,9 +511,9 @@ jobs:
         run: |
           set -euo pipefail
           workers=1
-          if [[ "${BROWSER_PROJECT:-}" == android-tablet-chromium ]]; then
-            workers=2
-          fi
+          case "${BROWSER_PROJECT:-}" in
+            iphone-webkit|ipad-portrait-webkit|android-chromium|android-tablet-chromium) workers=2 ;;
+          esac
           compact_png(){
             local png="$1" tmp before_size before_pixels filtered_tmp filtered_size mixed_size after_pixels after_size
             if [[ ! -f "$png" ]]; then
