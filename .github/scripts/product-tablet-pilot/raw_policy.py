@@ -36,6 +36,12 @@ def policy(reference):
     for role,video in zip(death,death_video):
         stem=video.rsplit('/',1)[0]+f'/player-death-{role}-{_PROJECT}'
         required['B'] += [stem+'.png',stem+'.trace.json']
+    # The unchanged visible-prestige spec writes all five before the
+    # collector applies the standard change-aware publication filter.
+    required['A'] += [
+        f'visible-prestige-{capture}-{_PROJECT}.png'
+        for capture in ('menu','bow5','bow2-normal','quiver4','live-run')
+    ]
     _check_path_set(required['A']+required['B'])
     # Additional deliberate raw captures are not all part of the final public
     # manifest. These names are declared by the unchanged Product specs.

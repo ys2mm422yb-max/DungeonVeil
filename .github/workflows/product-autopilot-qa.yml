@@ -757,7 +757,7 @@ jobs:
 
 
   automatic-product-journeys-tablet:
-    name: automatic-product-journeys (android-tablet-chromium, chromium)
+    name: automatic-product-journeys
     needs: [product-contracts, tablet-product-shard-a, tablet-product-shard-b]
     if: ${{ !cancelled() && needs.product-contracts.result == 'success' }}
     permissions:
@@ -906,7 +906,7 @@ jobs:
       - *product_common_23
       - *product_common_24
       - name: Upload compact product result manifest
-        if: always()
+        if: always() && (env.TABLET_PLAN == '' || steps.product-tests.outcome == 'success')
         uses: actions/upload-artifact@v4
         with:
           name: product-autopilot-results-${{ matrix.project }}
@@ -987,7 +987,7 @@ jobs:
             /tmp/dungeon-veil-product-preview.log
       - name: Gather separately named failed tablet cohort diagnostics
         id: collect_pilot_failure
-        if: env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure' && (needs.tablet-product-shard-a.result == 'failure' || needs.tablet-product-shard-b.result == 'failure')
+        if: ${{ !cancelled() && env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure' && (needs.tablet-product-shard-a.result == 'failure' || needs.tablet-product-shard-b.result == 'failure') }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -995,7 +995,7 @@ jobs:
           merge-multiple: false
           path: ${{ runner.temp }}/product-tablet-failure
       - name: Record tablet pilot stage outcomes without credentials
-        if: env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure'
+        if: ${{ !cancelled() && env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure' }}
         id: record_pilot_failure
         env:
           A_RESULT: ${{ needs.tablet-product-shard-a.result }}
@@ -1009,12 +1009,12 @@ jobs:
           jq -n --arg a "$A_RESULT" --arg b "$B_RESULT" --arg fetch "$FETCH_RESULT" --arg d "$COLLECT_RESULT"             '{cohortA:$a,cohortB:$b,transport:$fetch,cohortDiagnostics:$d,canonical:"failure"}'             > "${RUNNER_TEMP}/product-tablet-failure/pilot-summary.json"
       - name: Enforce aggregate tablet pilot diagnostics budget
         id: pilot_failure_budget
-        if: steps.record_pilot_failure.outcome == 'success'
+        if: ${{ !cancelled() && steps.record_pilot_failure.outcome == 'success' }}
         run: >-
           node artifacts/dungeon-rpg/scripts/assert-artifact-budget.mjs --max-mb 350
           --label product-failure-android-tablet-chromium "${RUNNER_TEMP}/product-tablet-failure"
       - name: Upload canonical tablet pilot failure diagnostics
-        if: steps.pilot_failure_budget.outcome == 'success'
+        if: ${{ !cancelled() && steps.pilot_failure_budget.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: product-autopilot-failure-android-tablet-chromium
@@ -1023,7 +1023,7 @@ jobs:
           compression-level: 9
           path: ${{ runner.temp }}/product-tablet-failure
       - name: Fail product journeys after diagnostics
-        if: steps.product-tests.outcome == 'failure'
+        if: ${{ !cancelled() && steps.product-tests.outcome == 'failure' }}
         run: exit 1
 
 
