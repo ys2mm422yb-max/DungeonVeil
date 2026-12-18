@@ -860,7 +860,6 @@ jobs:
           name: ${{ format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) }}
           path: artifacts/dungeon-rpg/dist/public
       - name: Exact shared build, stock discovery and untouched Playwright cohort
-        env:
         shell: bash
         run: |
           set -euo pipefail
