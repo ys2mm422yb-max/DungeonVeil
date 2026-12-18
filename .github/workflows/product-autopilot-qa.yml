@@ -42,10 +42,42 @@ jobs:
       build_artifact_id: ${{ steps.product_build_upload.outputs.artifact-id }}
       build_artifact_digest: ${{ steps.product_build_upload.outputs.artifact-digest }}
       tablet_plan: ${{ steps.tablet_pilot_plan.outputs.plan }}
+    env:
+      TABLET_DRAFT_CHECKOUT: >-
+        ${{ github.event_name == 'pull_request' &&
+            github.event.pull_request.draft == true &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.base.repo.full_name == github.repository &&
+            github.event.pull_request.base.ref == 'fix/mobile-telegraphs-room-21-50-balance' &&
+            github.event.pull_request.head.ref == 'fix/ci-product-tablet-pilot-1' &&
+            github.run_attempt == '1' }}
     steps:
       - uses: actions/checkout@v4
+        id: initial_checkout
+        continue-on-error: ${{ env.TABLET_DRAFT_CHECKOUT == 'true' }}
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ env.TABLET_DRAFT_CHECKOUT == 'true' && '2' || '0' }}
+      - name: Back off once after a failed tablet pilot checkout
+        if: env.TABLET_DRAFT_CHECKOUT == 'true' && steps.initial_checkout.outcome == 'failure'
+        run: sleep 20
+      - name: Recover the same tablet pilot checkout
+        if: env.TABLET_DRAFT_CHECKOUT == 'true' && steps.initial_checkout.outcome == 'failure'
+        uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          fetch-depth: 2
+      - name: Verify the exact shallow tablet checkout
+        if: env.TABLET_DRAFT_CHECKOUT == 'true'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git log -1 --format=%P HEAD)" = "$PR_BASE_SHA $PR_HEAD_SHA"
+          git cat-file -e "${PR_BASE_SHA}^{commit}"
+          git cat-file -e "${PR_HEAD_SHA}^{commit}"
       - uses: pnpm/action-setup@v4
         with:
           version: 10
