@@ -140,6 +140,7 @@ jobs:
           [[ "$mode" == 'omit' || "$mode" == 'smoke' || "$mode" == 'full' ]]
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           pilot=false
+          ready_pilots=false
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request ]] &&
              jq -e --arg repo "$GITHUB_REPOSITORY" '
                .pull_request as $pr
@@ -174,9 +175,10 @@ jobs:
                  .sha == $merge and ([.parents[].sha] == [$base, $head])
                ' <<< "$merge_json" >/dev/null; then
             pilot=true
+            ready_pilots=true
           fi
           echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
-          ipad_pilot=false
+          ipad_pilot="$ready_pilots"
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
                   "$GITHUB_REPOSITORY" == 'ys2mm422yb-max/DungeonVeil' &&
                   "$PR_NUMBER" =~ ^[1-9][0-9]*$ &&

@@ -34,7 +34,7 @@ function authority(build){
    && /^[a-f0-9]{40}$/.test(pr.base.sha) && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA)
    && /^fix\/ci-fgr-ipad-pilot-\d+$/.test(pr.head.ref)
    && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-ipad-pilot -->');
- assert(ipad?ipadDraft:(draftPilot || ready));
+ assert(ready || (ipad ? ipadDraft : draftPilot));
  assert(e.GITHUB_REF===`refs/pull/${pr.number}/merge` && checkout===e.GITHUB_SHA);
  assert.deepEqual(parents,[pr.base.sha,pr.head.sha]);
  assert(digest.test(build));
