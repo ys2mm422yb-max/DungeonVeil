@@ -15,16 +15,16 @@ _OUTER_FIELDS={'inner.zip','receipt.json','product-report.json'}
 _METADATA_LIMIT=1024*1024
 
 @contextmanager
-def unwrap_pair(parent,archives,*,cap):
+def unwrap_pair(parent,archives,*,cap,groups=('A','B')):
     """archives are read-only private anonymous handles from authenticated spool."""
-    _require(type(archives) is dict and set(archives)=={'A','B'} and
+    _require(type(archives) is dict and groups in (('A','B'),('A','B','C')) and set(archives)==set(groups) and
              type(cap) is int and 0<cap<=MAX_RAW_BYTES+2*_METADATA_LIMIT,
              'invalid paired unwrap cap')
     _assert_private(os.fstat(parent))
     try:
         with ExitStack() as cleanup:
             admitted=[]
-            for g in ('A','B'):
+            for g in groups:
                 f=archives[g]
                 _require(fcntl.fcntl(f.fileno(),fcntl.F_GETFL)&os.O_ACCMODE==os.O_RDONLY and
                          os.fstat(f.fileno()).st_nlink==0,'expected read-only anonymous archive')

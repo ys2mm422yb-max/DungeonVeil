@@ -12,18 +12,19 @@ _A = frozenset('armor-cloud-restore-render autopilot-product-journeys companion-
 _B = frozenset('autopilot-outside-guild guild-mail-equipment-visual mobile-resource-upgrade companion-runtime '
                'spectator-performance spectator-death-state player-death-state kaykit-chapter-evidence '
                'guild-raid-language-portals menu-turn-sentinel'.split())
-_GROUPS = {g: {'tests/'+f+'.spec.mjs' for f in files} for g,files in [('A',_A),('B',_B)]}
+_GROUPS = {g: {'tests/'+f+'.spec.mjs' for f in files} for g,files in [('A',_A),('B',_B-{'kaykit-chapter-evidence'}),('C',{'kaykit-chapter-evidence'})]}
+_COUNTS={'A':27,'B':17,'C':1}
 
 
 def plan(selected, catalog):
     rows, files = _index(catalog)
-    expected = _GROUPS['A'] | _GROUPS['B']
+    expected = set.union(*_GROUPS.values())
     _require(type(selected) is list and len(selected)==20 and set(selected)==expected
              and {'tests/'+f for f in files}==expected and len(rows)==45
-             and not _GROUPS['A'] & _GROUPS['B'],
+             and sum(map(len,_GROUPS.values()))==len(expected),
              'pilot requires the complete unmodified tablet selection and catalog')
     groups = {}
-    for group,count in [('A',27),('B',18)]:
+    for group,count in _COUNTS.items():
         members = _GROUPS[group]
         _require(sum('tests/'+r[0][1] in members for r in rows)==count,
                  'canonical tablet cohort count changed')

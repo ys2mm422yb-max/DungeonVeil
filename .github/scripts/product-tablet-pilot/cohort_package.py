@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 from assemble import _parse
 from helper import _authority, _path, _require, MAX_FILES, MAX_RAW_BYTES
-from pilot_plan import _GROUPS
+from pilot_plan import _COUNTS, _GROUPS
 from report_join import _index, _report_authority
 from zip_producer import produce
 
@@ -55,7 +55,7 @@ def package(root,destination,auth,group,*,report_root=None):
     """Call in an isolated runner after all browser writers have exited."""
     _authority(auth)
     root,destination=Path(root),Path(destination)
-    _require(group in ('A','B') and root.is_dir() and not root.is_symlink()
+    _require(group in _GROUPS and root.is_dir() and not root.is_symlink()
              and not os.path.lexists(destination), 'need a fresh cohort package directory')
     report_root=report_root or (str(root.absolute())+'/')
     with _regular(root/_REPORT) as f:
@@ -64,7 +64,7 @@ def package(root,destination,auth,group,*,report_root=None):
     report=_parse(blob)
     _report_authority(auth,report)
     observed,_=_index(report)
-    _require(len(observed)==(27 if group=='A' else 18) and
+    _require(len(observed)==_COUNTS[group] and
              {'tests/'+r[0][1] for r in observed}==_GROUPS[group],
              'wrong cohort case count or spec set')
     attachments=[]
@@ -74,7 +74,7 @@ def package(root,destination,auth,group,*,report_root=None):
                  and r[0]['retry']==0 and r[0].get('status')=='passed',
                  'cohort failed or retried')
         attachments.extend(a['path'] for a in r[0].get('attachments',[]) if 'path' in a)
-    _require(len(attachments)==(2 if group=='A' else 5) and
+    _require(len(attachments)=={'A':2,'B':5,'C':0}[group] and
              len(set(attachments))==len(attachments),'missing/duplicate original cohort videos')
     files=list(_list(root))
     paths={name for name,_,_ in files}
@@ -112,7 +112,7 @@ def main():
     parser.add_argument('--build-receipt',type=Path,required=True)
     parser.add_argument('--build-id',type=int,required=True)
     parser.add_argument('--build-digest',required=True)
-    parser.add_argument('--cohort',choices=['A','B'],required=True)
+    parser.add_argument('--cohort',choices=tuple(_GROUPS),required=True)
     parser.add_argument('--results',type=Path,required=True)
     parser.add_argument('--destination',type=Path,required=True)
     a=parser.parse_args()

@@ -24,7 +24,7 @@ def spool_pair(parent_fd, expected, sources, *, cap):
 
 @contextmanager
 def spool_groups(parent_fd, expected, sources, *, cap, groups):
-    _require(groups in (('A',), ('B',), ('A', 'B')), 'unknown archive group')
+    _require(groups in (('A',), ('B',), ('A', 'B'), ('A','B','C')), 'unknown archive group')
     _require(type(cap) is int and 0<cap<=_MAX_PAIR,'invalid outer aggregate cap')
     _require(type(expected) is dict and type(sources) is dict and
              set(expected)==set(sources)==set(groups),'missing authenticated archive sources')

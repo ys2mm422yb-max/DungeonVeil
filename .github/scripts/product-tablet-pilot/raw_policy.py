@@ -2,6 +2,9 @@
 from helper import _check_path_set, _path, _require
 
 _PROJECT='android-tablet-chromium'
+_ROOMS=(1,10,11,20,21,30,31,40,41,50,51,59,60,61,69,70,71,79,80,81,89,90,91,99,100)
+_CHAPTER={f'chapter-evidence-room-{n:02}-{_PROJECT}.png' for n in _ROOMS}
+_CHAPTER.update(f'chapter-evidence-room-11-after-{n}s-{_PROJECT}.png' for n in (4,8))
 
 
 def policy(reference):
@@ -10,7 +13,7 @@ def policy(reference):
              'invalid original published screenshot reference')
     _check_path_set(names)
     _require(set(reference['roles'])=={'A','B'},'invalid independent cohort roles')
-    required={'A':[],'B':[]}; roles={}; aliases={}
+    required={'A':[],'B':[],'C':sorted(_CHAPTER)}; roles={}; aliases={}
     for name in names:
         if name.startswith('autopilot-guild-raid-language-portals-'):
             required['B'].append(name.removeprefix('autopilot-'))
@@ -19,6 +22,9 @@ def policy(reference):
                            else 'spectator-death-state-')
     direct={n for n in names if n not in aliases and not n.startswith(
         ('autopilot-guild-raid-language-portals-','player-death-'))}
+    _require({n for n in names if n.startswith('chapter-evidence-room-')}==_CHAPTER,
+             'invalid original chapter inventory')
+    direct -= _CHAPTER
     for group, records in reference['roles'].items():
         for case, attachments in records.items():
             _require(case not in roles and len(attachments)==1,'unexpected role mapping')
@@ -42,7 +48,7 @@ def policy(reference):
         f'visible-prestige-{capture}-{_PROJECT}.png'
         for capture in ('menu','bow5','bow2-normal','quiver4','live-run')
     ]
-    _check_path_set(required['A']+required['B'])
+    _check_path_set(required['A']+required['B']+required['C'])
     # Additional deliberate raw captures are not all part of the final public
     # manifest. These names are declared by the unchanged Product specs.
     additional={f'companion-{x}-{_PROJECT}.png' for x in ('management','run')}
@@ -50,13 +56,14 @@ def policy(reference):
     additional|={f'visual-upgrade-prestige-{x}-{_PROJECT}.png' for x in ('reduced-motion','recovery')}
     direct |= additional
 
-    def observed(paths_a,paths_b):
-        both=list(paths_a)+list(paths_b)
+    def observed(paths_a,paths_b,paths_c):
+        _require(set(paths_c)==_CHAPTER, 'chapter group must own all and only its original images')
+        both=list(paths_a)+list(paths_b)+list(paths_c)
         _check_path_set(both)
         clean=set(both)
         _require(set(required['A'])<=set(paths_a) and set(required['B'])<=set(paths_b)
                  and direct<=clean,'missing independent baseline evidence')
-        fixed=direct|set(required['A'])|set(required['B'])
+        fixed=direct|set(required['A'])|set(required['B'])|_CHAPTER
         matched={}
         for path in clean-fixed:
             folder,slash,leaf=path.partition('/')

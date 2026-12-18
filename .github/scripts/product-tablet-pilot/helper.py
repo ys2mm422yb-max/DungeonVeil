@@ -176,18 +176,19 @@ def join(auth, shards, producer_root, required, cap=MAX_RAW_BYTES):
         rebased[g]=found
     return out,rebased
 
-def bind_verified(auth, shards, expected_artifacts, fetched_artifacts, report_videos):
+def bind_verified(auth, shards, expected_artifacts, fetched_artifacts, report_videos,*,groups=('A','B')):
     """Transport admission. The coordinator builds both artifact maps independently
     from trusted workflow output and fetch metadata, and supplies the validated
     report's ordered file attachments. No self-reported archive IDs are read.
     Embedded report attachments are not ZIP paths and stay in the report.
     """
     _authority(auth)
-    _require(all(type(x) is dict and set(x)=={'A','B'} for x in
+    _require(groups in (('A','B'),('A','B','C')) and len(shards)==len(groups),'wrong cohort count')
+    _require(all(type(x) is dict and set(x)==set(groups) for x in
                  (expected_artifacts,fetched_artifacts,report_videos)), 'missing group binding')
     fields={'artifact_id','run','attempt','route','group','admission'}
     ids=set()
-    for i,g in enumerate(('A','B')):
+    for i,g in enumerate(groups):
         exp,got=expected_artifacts[g],fetched_artifacts[g]
         _require(type(exp) is dict and type(got) is dict and set(exp)==set(got)==fields
                  and all(type(got[k]) is type(exp[k]) and got[k]==exp[k] for k in fields),
@@ -199,7 +200,7 @@ def bind_verified(auth, shards, expected_artifacts, fetched_artifacts, report_vi
                  exp['route']=='draft-tablet-product' and exp['admission']==auth['admission'],
                  'invalid upstream artifact authority')
         ids.add(exp['artifact_id'])
-        _require(type(report_videos[g]) is list and len(report_videos[g])==(2 if g=='A' else 5),
+        _require(type(report_videos[g]) is list and len(report_videos[g])=={'A':2,'B':5,'C':0}[g],
                  'unexpected ordered file attachment count')
         for row in report_videos[g]:
             _require(type(row) in (tuple,list) and len(row)==3 and row[0]=='video' and

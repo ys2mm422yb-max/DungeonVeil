@@ -790,7 +790,7 @@ jobs:
 
   automatic-product-journeys-tablet:
     name: automatic-product-journeys
-    needs: [product-contracts, tablet-product-shard-a, tablet-product-shard-b]
+    needs: [product-contracts, tablet-product-shard-a, tablet-product-shard-b, tablet-product-shard-c]
     if: ${{ !cancelled() && needs.product-contracts.result == 'success' }}
     permissions:
       contents: read
@@ -843,7 +843,7 @@ jobs:
           path: artifacts/dungeon-rpg/dist/public
       - name: Fetch current tablet pilot receipts and original outputs
         id: tablet_transport
-        if: env.TABLET_PLAN != '' && needs.tablet-product-shard-a.result == 'success' && needs.tablet-product-shard-b.result == 'success'
+        if: env.TABLET_PLAN != '' && needs.tablet-product-shard-a.result == 'success' && needs.tablet-product-shard-b.result == 'success' && needs.tablet-product-shard-c.result == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -853,33 +853,40 @@ jobs:
           SHARD_A_DIGEST: ${{ needs.tablet-product-shard-a.outputs.raw_digest }}
           SHARD_A_BUILD: ${{ needs.tablet-product-shard-a.outputs.build_receipt }}
           SHARD_B_ID: ${{ needs.tablet-product-shard-b.outputs.raw_id }}
+          SHARD_C_ID: ${{ needs.tablet-product-shard-c.outputs.raw_id }}
           SHARD_B_DIGEST: ${{ needs.tablet-product-shard-b.outputs.raw_digest }}
+          SHARD_C_DIGEST: ${{ needs.tablet-product-shard-c.outputs.raw_digest }}
           SHARD_B_BUILD: ${{ needs.tablet-product-shard-b.outputs.build_receipt }}
+          SHARD_C_BUILD: ${{ needs.tablet-product-shard-c.outputs.build_receipt }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           work="$RUNNER_TEMP/product-tablet-join"
           mkdir -m 700 "$work"
-          for id in "$PRODUCT_BUILD_ID" "$SHARD_A_ID" "$SHARD_B_ID"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
-          for sha in "$PRODUCT_BUILD_DIGEST" "$SHARD_A_DIGEST" "$SHARD_B_DIGEST"; do [[ "$sha" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; done
-          [[ "$SHARD_A_ID" != "$SHARD_B_ID" && "$SHARD_A_ID" != "$PRODUCT_BUILD_ID" && "$SHARD_B_ID" != "$PRODUCT_BUILD_ID" ]]
+          for id in "$PRODUCT_BUILD_ID" "$SHARD_A_ID" "$SHARD_B_ID" "$SHARD_C_ID"; do [[ "$id" =~ ^[1-9][0-9]*$ ]]; done
+          for sha in "$PRODUCT_BUILD_DIGEST" "$SHARD_A_DIGEST" "$SHARD_B_DIGEST" "$SHARD_C_DIGEST"; do [[ "$sha" =~ ^(sha256:)?[0-9a-f]{64}$ ]]; done
+          [[ "$SHARD_A_ID" != "$SHARD_B_ID" && "$SHARD_A_ID" != "$PRODUCT_BUILD_ID" && "$SHARD_B_ID" != "$PRODUCT_BUILD_ID" && "$SHARD_C_ID" != "$SHARD_A_ID" && "$SHARD_C_ID" != "$SHARD_B_ID" && "$SHARD_C_ID" != "$PRODUCT_BUILD_ID" ]]
           base="repos/${GITHUB_REPOSITORY}/actions"
           gh api --method GET "$base/runs/$GITHUB_RUN_ID" > "$work/run.json"
           gh api --method GET "$base/artifacts/$PRODUCT_BUILD_ID" > "$work/build.json"
           gh api --method GET "$base/artifacts/$SHARD_A_ID" > "$work/meta-A.json"
           gh api --method GET "$base/artifacts/$SHARD_B_ID" > "$work/meta-B.json"
+          gh api --method GET "$base/artifacts/$SHARD_C_ID" > "$work/meta-C.json"
           jq -en --argjson a "$SHARD_A_ID" --arg ad "$SHARD_A_DIGEST" \
             --argjson b "$SHARD_B_ID" --arg bd "$SHARD_B_DIGEST" \
+            --argjson c "$SHARD_C_ID" --arg cd "$SHARD_C_DIGEST" \
             --argjson build "$PRODUCT_BUILD_ID" --arg d "$PRODUCT_BUILD_DIGEST" \
-            '{A:{id:$a,digest:$ad},B:{id:$b,digest:$bd},build:{id:$build,digest:$d}}' > "$work/uploads.json"
+            '{A:{id:$a,digest:$ad},B:{id:$b,digest:$bd},C:{id:$c,digest:$cd},build:{id:$build,digest:$d}}' > "$work/uploads.json"
           printf '%s\n' "$SHARD_A_BUILD" > "$work/build-A.json"
           printf '%s\n' "$SHARD_B_BUILD" > "$work/build-B.json"
+          printf '%s\n' "$SHARD_C_BUILD" > "$work/build-C.json"
           printf '%s\n' "$TABLET_PLAN" > "$work/plan.json"
           a_size="$(jq -er '.size_in_bytes|select(type=="number" and .>0 and floor==.)' "$work/meta-A.json")"
           b_size="$(jq -er '.size_in_bytes|select(type=="number" and .>0 and floor==.)' "$work/meta-B.json")"
-          [[ "$a_size" =~ ^[0-9]{1,9}$ && "$b_size" =~ ^[0-9]{1,9}$ ]]
-          (( a_size + b_size <= 354*1024*1024 ))
+          c_size="$(jq -er '.size_in_bytes|select(type=="number" and .>0 and floor==.)' "$work/meta-C.json")"
+          [[ "$a_size" =~ ^[0-9]{1,9}$ && "$b_size" =~ ^[0-9]{1,9}$ && "$c_size" =~ ^[0-9]{1,9}$ ]]
+          (( a_size + b_size + c_size <= 354*1024*1024 ))
           download() {
             printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl --config - \
               --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
@@ -887,6 +894,7 @@ jobs:
           }
           download A "$SHARD_A_ID" "$a_size"
           download B "$SHARD_B_ID" "$b_size"
+          download C "$SHARD_C_ID" "$c_size"
       - name: Run portrait-mobile product journeys
         id: product-tests
         continue-on-error: true
@@ -1019,7 +1027,7 @@ jobs:
             /tmp/dungeon-veil-product-preview.log
       - name: Gather separately named failed tablet cohort diagnostics
         id: collect_pilot_failure
-        if: ${{ !cancelled() && env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure' && (needs.tablet-product-shard-a.result == 'failure' || needs.tablet-product-shard-b.result == 'failure') }}
+        if: ${{ !cancelled() && env.TABLET_PLAN != '' && steps.product-tests.outcome == 'failure' && (needs.tablet-product-shard-a.result == 'failure' || needs.tablet-product-shard-b.result == 'failure' || needs.tablet-product-shard-c.result == 'failure') }}
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -1032,13 +1040,14 @@ jobs:
         env:
           A_RESULT: ${{ needs.tablet-product-shard-a.result }}
           B_RESULT: ${{ needs.tablet-product-shard-b.result }}
+          C_RESULT: ${{ needs.tablet-product-shard-c.result }}
           FETCH_RESULT: ${{ steps.tablet_transport.outcome }}
           COLLECT_RESULT: ${{ steps.collect_pilot_failure.outcome }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/product-tablet-failure"
-          jq -n --arg a "$A_RESULT" --arg b "$B_RESULT" --arg fetch "$FETCH_RESULT" --arg d "$COLLECT_RESULT"             '{cohortA:$a,cohortB:$b,transport:$fetch,cohortDiagnostics:$d,canonical:"failure"}'             > "${RUNNER_TEMP}/product-tablet-failure/pilot-summary.json"
+          jq -n --arg a "$A_RESULT" --arg b "$B_RESULT" --arg c "$C_RESULT" --arg fetch "$FETCH_RESULT" --arg d "$COLLECT_RESULT"             '{cohortA:$a,cohortB:$b,cohortC:$c,transport:$fetch,cohortDiagnostics:$d,canonical:"failure"}'             > "${RUNNER_TEMP}/product-tablet-failure/pilot-summary.json"
       - name: Enforce aggregate tablet pilot diagnostics budget
         id: pilot_failure_budget
         if: ${{ !cancelled() && steps.record_pilot_failure.outcome == 'success' }}
@@ -1178,7 +1187,7 @@ jobs:
         if: steps.product-cohort.outcome == 'success' && steps.stage_raw_evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: product-tablet-raw-v1-${{ steps.stage_raw_evidence.outputs.admission }}-${{ env.TABLET_COHORT }}
+          name: product-tablet-raw-v2-${{ steps.stage_raw_evidence.outputs.admission }}-${{ env.TABLET_COHORT }}
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
@@ -1350,7 +1359,179 @@ jobs:
         if: steps.product-cohort.outcome == 'success' && steps.stage_raw_evidence.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: product-tablet-raw-v1-${{ steps.stage_raw_evidence.outputs.admission }}-${{ env.TABLET_COHORT }}
+          name: product-tablet-raw-v2-${{ steps.stage_raw_evidence.outputs.admission }}-${{ env.TABLET_COHORT }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          path: ${{ runner.temp }}/product-tablet-raw
+      - name: Enforce cohort failure diagnostics budget
+        id: limit_failure
+        if: steps.product-cohort.outcome == 'failure'
+        run: >-
+          node artifacts/dungeon-rpg/scripts/assert-artifact-budget.mjs --max-mb 350
+          --label "product-tablet-cohort-failure-${TABLET_COHORT}"
+          artifacts/dungeon-rpg/test-results
+          "/tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log"
+          /tmp/dungeon-veil-product-preview.log
+      - name: Preserve cohort failure diagnostics
+        id: upload_failure
+        if: steps.product-cohort.outcome == 'failure' && steps.limit_failure.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-tablet-cohort-failure-${{ env.TABLET_COHORT }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 9
+          path: |
+            artifacts/dungeon-rpg/test-results/full-game-results.json
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/*.webm
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+            /tmp/dungeon-veil-product-playwright-${{ env.BROWSER_PROJECT }}.log
+            /tmp/dungeon-veil-product-preview.log
+      - name: Record tablet cohort stage outcomes without credentials
+        if: ${{ !cancelled() && (failure() || steps.product-cohort.outcome == 'failure') }}
+        id: record_cohort_failure
+        env:
+          BUILD_RESULT: ${{ steps.admitted_build.outcome }}
+          BROWSER_RESULT: ${{ steps.product-cohort.outcome }}
+          PACKAGE_RESULT: ${{ steps.stage_raw_evidence.outcome }}
+          UPLOAD_RESULT: ${{ steps.upload_raw_evidence.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -n --arg group "$TABLET_COHORT" --arg build "$BUILD_RESULT" --arg browser "$BROWSER_RESULT"             --arg pack "$PACKAGE_RESULT" --arg upload "$UPLOAD_RESULT"             '{group:$group,build:$build,browser:$browser,package:$pack,upload:$upload}'             > "${RUNNER_TEMP}/product-tablet-cohort-summary.json"
+      - name: Upload safe cohort failure summary
+        if: ${{ !cancelled() && steps.record_cohort_failure.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-tablet-cohort-failure-summary-${{ env.TABLET_COHORT }}
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ runner.temp }}/product-tablet-cohort-summary.json
+      - name: Fail tablet cohort after diagnostics
+        id: cohort_failed
+        if: steps.product-cohort.outcome == 'failure'
+        run: exit 1
+
+  tablet-product-shard-c:
+    name: Android tablet Product Draft cohort C
+    needs: product-contracts
+    if: needs.product-contracts.outputs.tablet_plan != ''
+    outputs:
+      raw_id: ${{ steps.upload_raw_evidence.outputs.artifact-id }}
+      raw_digest: ${{ steps.upload_raw_evidence.outputs.artifact-digest }}
+      build_receipt: ${{ steps.stage_raw_evidence.outputs.build_receipt }}
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      TABLET_COHORT: C
+      BROWSER_PROJECT: android-tablet-chromium
+      SELECTED_PRODUCT_SPECS: ${{ needs.product-contracts.outputs.selected_specs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Install deterministic browser runner
+        run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
+      - name: Restore browser engine cache
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-chromium
+      - name: Install browser system dependencies
+        run: .github/scripts/install-playwright-deps-bounded.sh "chromium"
+      - name: Install browser engine
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir artifacts/dungeon-rpg exec playwright install chromium
+      - name: Provision deterministic video encoder
+        shell: bash
+        run: bash .github/scripts/install-ffmpeg-bounded.sh
+      - name: Download the admitted shared build
+        id: admitted_build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCT_BUILD_ID: ${{ needs.product-contracts.outputs.build_artifact_id }}
+          PRODUCT_BUILD_DIGEST: ${{ needs.product-contracts.outputs.build_artifact_digest }}
+          TABLET_PLAN: ${{ needs.product-contracts.outputs.tablet_plan }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$PRODUCT_BUILD_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$PRODUCT_BUILD_DIGEST" =~ ^(sha256:)?[0-9a-f]{64}$ ]]
+          work="$(mktemp -d "${RUNNER_TEMP}/product-tablet-build.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s\n' "$TABLET_PLAN" > "${RUNNER_TEMP}/product-tablet-plan.json"
+          route="repos/${GITHUB_REPOSITORY}/actions/artifacts/${PRODUCT_BUILD_ID}"
+          gh api --method GET "$route" > "$work/receipt.json"
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" | curl --config - \
+            --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 --max-filesize 268435456 --output "$work/build.zip" "https://api.github.com/$route/zip"
+          unset GH_TOKEN
+          mkdir -p artifacts/dungeon-rpg/dist
+          python3 .github/scripts/product-tablet-pilot/pilot_worker.py \
+            --plan "${RUNNER_TEMP}/product-tablet-plan.json" --cohort "$TABLET_COHORT" \
+            --build-id "$PRODUCT_BUILD_ID" --build-digest "$PRODUCT_BUILD_DIGEST" \
+            --build-metadata "$work/receipt.json" --build-zip "$work/build.zip" \
+            --private-root "$work" --destination "$GITHUB_WORKSPACE/artifacts/dungeon-rpg/dist/public" \
+            > "${RUNNER_TEMP}/product-tablet-verified-build.json"
+      - name: Run exact Android tablet cohort
+        id: product-cohort
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > /tmp/dungeon-veil-product-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill $PREVIEW_PID || true' EXIT
+          for attempt in {1..40}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail "$DUNGEON_VEIL_URL" > /dev/null
+          test -s "${RUNNER_TEMP}/product-tablet-verified-build.json"
+          python3 .github/scripts/product-tablet-pilot/cohort_command.py \
+            --plan "${RUNNER_TEMP}/product-tablet-plan.json" --cohort "$TABLET_COHORT" \
+            2>&1 | tee "/tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log"
+      - name: Stage unchanged successful cohort evidence
+        id: stage_raw_evidence
+        if: steps.product-cohort.outcome == 'success'
+        env:
+          PRODUCT_BUILD_ID: ${{ needs.product-contracts.outputs.build_artifact_id }}
+          PRODUCT_BUILD_DIGEST: ${{ needs.product-contracts.outputs.build_artifact_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 .github/scripts/product-tablet-pilot/cohort_package.py \
+            --plan "${RUNNER_TEMP}/product-tablet-plan.json" \
+            --build-receipt "${RUNNER_TEMP}/product-tablet-verified-build.json" \
+            --build-id "$PRODUCT_BUILD_ID" --build-digest "$PRODUCT_BUILD_DIGEST" \
+            --cohort "$TABLET_COHORT" --results "$GITHUB_WORKSPACE/artifacts/dungeon-rpg/test-results" \
+            --destination "${RUNNER_TEMP}/product-tablet-raw"
+          jq -er '.authority.admission | select(test("^[a-f0-9]{64}$"))' "${RUNNER_TEMP}/product-tablet-plan.json" |
+            sed 's/^/admission=/' >> "$GITHUB_OUTPUT"
+          printf 'build_receipt=%s\n' "$(jq -c . "${RUNNER_TEMP}/product-tablet-verified-build.json")" >> "$GITHUB_OUTPUT"
+      - name: Upload original cohort evidence for the joined check
+        id: upload_raw_evidence
+        if: steps.product-cohort.outcome == 'success' && steps.stage_raw_evidence.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-tablet-raw-v2-${{ steps.stage_raw_evidence.outputs.admission }}-${{ env.TABLET_COHORT }}
           if-no-files-found: error
           retention-days: 1
           compression-level: 0

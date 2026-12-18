@@ -52,20 +52,22 @@ def _report_authority(a,j):
 
 def validate_and_merge(auth,catalog,pair,files_a,*,attachment_roles,producer_root):
     """Report trees stay intact. Returned video bindings must be checked/rebased before use."""
+    from pilot_plan import _COUNTS, _GROUPS
+    groups={g:{x.removeprefix('tests/') for x in group} for g,group in _GROUPS.items()}
     rows,tops=_index(catalog)
     _require(len(tops)==20 and len(rows)==45 and type(files_a) is set and
-             len(files_a)==10 and files_a<set(tops),'wrong authoritative 20-file/45-case catalog')
-    _require(type(pair) is dict and set(pair)=={'A','B'},'two reports required')
+             files_a==groups['A'] and set(tops)==set.union(*groups.values()),'wrong authoritative 20-file/45-case catalog')
+    _require(type(pair) is dict and set(pair)==set(groups),'three reports required')
     _require(type(attachment_roles) is dict and set(attachment_roles)<={r[0][0] for r in rows},
              'unrecognized attachment role in independent catalog')
     _require(type(producer_root) is str and producer_root.startswith('/') and producer_root.endswith('/'),
              'missing authoritative attachment root')
     _path(producer_root[1:-1])
     acc={}; videos={}; starts=[]; ends=[]; body_count=0
-    for g,number in (('A',27),('B',18)):
+    for g,number in _COUNTS.items():
         j=pair[g];_report_authority(auth,j)
         observed,root=_index(j)
-        expected=[identity for identity,_ in rows if (identity[1] in files_a)==(g=='A')]
+        expected=[identity for identity,_ in rows if identity[1] in groups[g]]
         _require(len(expected)==number and [identity for identity,_ in observed]==expected,
                  'ordered case catalog mismatch')
         _require(j['config']==pair['A']['config'],'cohort report configurations differ')
@@ -96,7 +98,7 @@ def validate_and_merge(auth,catalog,pair,files_a,*,attachment_roles,producer_roo
                     body_count+=1
                     roles.append((x['name'],x['contentType'],None))
             _require(roles==attachment_roles.get(identity[0],[]),'ordered attachment role differs from independent case contract')
-        _require(len(videos[g])==(2 if g=='A' else 5) and
+        _require(len(videos[g])=={'A':2,'B':5,'C':0}[g] and
                  len({v[2] for v in videos[g]})==len(videos[g]),'missing or duplicated video attachment')
         s=j['stats']
         _require([s[k] for k in ('expected','skipped','unexpected','flaky')]==[number,0,0,0] and
@@ -118,10 +120,10 @@ def rebase_report_videos(report,bound,admitted,producer_root,target_root):
         _require(type(root) is str and root.startswith('/') and root.endswith('/'),
                  'bad attachment root')
         _path(root[1:-1])
-    _require(all(type(groupmap) is dict and set(groupmap)=={'A','B'}
+    _require(all(type(groupmap) is dict and set(groupmap)=={'A','B','C'}
                  for groupmap in (bound,admitted)), 'missing group attachment map')
     mapping={}; destinations=set()
-    for g,number in [('A',2),('B',5)]:
+    for g,number in [('A',2),('B',5),('C',0)]:
         _require(len(bound[g])==len(admitted[g])==number,'bad attachment group count')
         for original,mapped in zip(bound[g],admitted[g]):
             name,mime,path=original

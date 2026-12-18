@@ -12,23 +12,23 @@ from zip_source import scan_zip32
 from bridge import publish_verified_pair
 
 def ingest(parent_fd,target,auth,shards,producer_root,required,expected,fetched,report,
-           *,allowed,max_decoded,max_compressed):
+           *,allowed,max_decoded,max_compressed,groups=('A','B')):
     """Caller owns safe upstream fetch, independently verified metadata and report.
     The two opened inner ZIP files must remain private/unchanged until this returns.
     """
-    _require(type(shards) in (tuple,list) and len(shards)==2 and
+    _require(type(shards) in (tuple,list) and groups in (('A','B'),('A','B','C')) and len(shards)==len(groups) and
              all(type(s) in (tuple,list) and len(s)==2 for s in shards),
              'expected pair')
-    bind_verified(auth,shards,expected,fetched,report)
+    bind_verified(auth,shards,expected,fetched,report,groups=groups)
     _require(isinstance(producer_root,str) and producer_root.startswith('/') and
              producer_root.endswith('/'), 'invalid trusted root')
     _path(producer_root[1:-1])
-    _require(type(required) is dict and set(required)=={'A','B'},'required paths missing')
-    _check_path_set(p for g in ('A','B') for p in required[g])
+    _require(type(required) is dict and set(required)==set(groups),'required paths missing')
+    _check_path_set(p for g in groups for p in required[g])
     _require(type(max_decoded) is int and 0<max_decoded<=MAX_RAW_BYTES and
              type(max_compressed) is int and 0<max_compressed<=MAX_RAW_BYTES+2*1024*1024,
              'invalid paired archive caps')
-    inventories=[_validate_receipt(auth,g,r,required[g]) for g,(r,_) in zip(('A','B'),shards)]
+    inventories=[_validate_receipt(auth,g,r,required[g]) for g,(r,_) in zip(groups,shards)]
     _require(sum(map(len,inventories))<=MAX_FILES,'paired file count')
     allpaths=[p for inv in inventories for p in inv]
     _check_path_set(allpaths)
@@ -37,7 +37,7 @@ def ingest(parent_fd,target,auth,shards,producer_root,required,expected,fetched,
     compressed=[os.fstat(f.fileno()).st_size for _,f in shards]
     _require(sum(compressed)<=max_compressed,'combined compressed quota exceeded')
     rebased={}
-    for g,inv in zip(('A','B'),inventories):
+    for g,inv in zip(groups,inventories):
         seen=set();rebased[g]=[]
         for name,mime,path in report[g]:
             for prefix in (producer_root,'test-results/'):
@@ -48,7 +48,7 @@ def ingest(parent_fd,target,auth,shards,producer_root,required,expected,fetched,
             seen.add(path);rebased[g].append((name,mime,path))
     try:
         with ExitStack() as closer:
-            groups=[]
+            group_rows=[]
             for idx,((_,f),inv) in enumerate(zip(shards,inventories)):
                 _require(scan_zip32(f.fileno(),len(inv),max_compressed)==compressed[idx],
                          'archive changed before reading')
@@ -67,9 +67,10 @@ def ingest(parent_fd,target,auth,shards,producer_root,required,expected,fetched,
                     n,digest=inv[p]
                     _require(i.file_size==n,'zip/receipt size mismatch')
                     rows.append((p,n,digest,partial(z.open,i)))
-                groups.append(rows)
-            publish_verified_pair(parent_fd,target,*groups,allowed=allowed,max_decoded=max_decoded,
-                                  compressed_pair=compressed,max_compressed=max_compressed)
+                group_rows.append(rows)
+            publish_verified_pair(parent_fd,target,group_rows[0],sum(group_rows[1:],[]),
+                                  allowed=allowed,max_decoded=max_decoded,
+                                  compressed_pair=[compressed[0],sum(compressed[1:])],max_compressed=max_compressed)
     except (zipfile.BadZipFile,zlib.error,EOFError) as e:
         raise Error('invalid archive') from e
     return rebased

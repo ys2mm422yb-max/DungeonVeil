@@ -25,7 +25,7 @@ def stage_for_job(authority, runtime, group, upload, metadata, source, private_r
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--plan',type=Path,required=True)
-    parser.add_argument('--cohort',choices=['A','B'],required=True)
+    parser.add_argument('--cohort',choices=['A','B','C'],required=True)
     parser.add_argument('--build-id',type=int,required=True)
     parser.add_argument('--build-digest',required=True)
     parser.add_argument('--build-metadata',type=Path,required=True)

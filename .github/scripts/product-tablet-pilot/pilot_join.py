@@ -16,10 +16,10 @@ def join_to_results(private_root,destination,admission,build_upload,build_metada
     # Neither the reports nor their uploader-supplied receipts authenticate a job.
     _require('build' not in admission,'unexpected pre-bound build')
     build=bind_build(admission,build_upload,build_metadata)['receipt']
-    _require(type(build_receipts) is dict and set(build_receipts)=={'A','B'}
+    _require(type(build_receipts) is dict and set(build_receipts)=={'A','B','C'}
              and all(build_receipts[g]==dict(group=g,artifact_id=build['id'],
                      artifact_sha256=build['digest'],run=admission['run'],attempt=admission['attempt'],
-                     checkout=admission['checkout'],admission=admission['admission']) for g in 'AB'),
+                     checkout=admission['checkout'],admission=admission['admission']) for g in 'ABC'),
              'current hosted cohort job does not bind to the admitted build')
     destination=Path(destination)
     _require(destination.is_absolute() and destination.parent.is_dir()
@@ -31,7 +31,8 @@ def join_to_results(private_root,destination,admission,build_upload,build_metada
         with assemble(fd,private_root,auth,repo_id,run,upload,metadata,sources,catalog,
                       files_a,producer_root,required,allowed,attachment_roles=attachment_roles,
                       transfer_cap=MAX_RAW_BYTES+4*1024**2,unwrap_cap=MAX_RAW_BYTES+2*1024**2,
-                      evidence_cap=MAX_RAW_BYTES) as (media,report):
+                      evidence_cap=MAX_RAW_BYTES,build_upload=build_upload,
+                      build_metadata=build_metadata,build_receipts=build_receipts) as (media,report):
             prefix=str(media)+'/'
             for _,test in _index(report)[0]:
                 for attachment in test['results'][0]['attachments']:
@@ -81,16 +82,16 @@ def main():
     _require(rebuilt==read(a.plan.parent,a.plan.name),'independent join plan/catalog differs from producer plan')
     req,roles,allow=policy(read(a.raw_reference.parent,a.raw_reference.name))
     artifacts=read(root,'uploads.json')
-    _require(set(artifacts)=={'A','B','build'} and all(
+    _require(set(artifacts)=={'A','B','C','build'} and all(
              type(x) is dict and set(x)=={'id','digest'} and type(x['id']) is int
              and type(x['digest']) is str for x in artifacts.values()),'malformed trusted job upload outputs')
     for record in artifacts.values(): record['digest']=record['digest'].removeprefix('sha256:')
     files_a={f.removeprefix('tests/') for f in rebuilt['plan']['A']['specs']}
     result=join_to_results(
         root,a.destination,rebuilt['authority'],artifacts['build'],read(root,'build.json'),
-        {g:read(root,f'build-{g}.json') for g in 'AB'},REPO_ID,run,
-        {g:artifacts[g] for g in 'AB'},{g:read(root,f'meta-{g}.json') for g in 'AB'},
-        {g:(lambda group=g:(root/f'{group}.zip').open('rb')) for g in 'AB'},
+        {g:read(root,f'build-{g}.json') for g in 'ABC'},REPO_ID,run,
+        {g:artifacts[g] for g in 'ABC'},{g:read(root,f'meta-{g}.json') for g in 'ABC'},
+        {g:(lambda group=g:(root/f'{group}.zip').open('rb')) for g in 'ABC'},
         catalog,files_a,str(a.destination)+'/',req,allow,roles)
     print(json.dumps(result,separators=(',',':')))
 

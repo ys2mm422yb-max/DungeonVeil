@@ -83,7 +83,7 @@ def stage_build_worker(parent, destination, admission, expected, group, reader,
 
     _require(expected.get('scope')==_scope(admission) and 'build' not in admission,
              'build authority does not belong to this fresh attempt')
-    _require(group in ('A','B'), 'unknown tablet cohort')
+    _require(group in ('A','B','C'), 'unknown tablet cohort')
     destination=Path(destination)
     _require(destination.is_absolute() and destination.parent.is_dir()
              and not destination.parent.is_symlink() and not os.path.lexists(destination),
