@@ -25,8 +25,8 @@ const candle = (x: number, z: number, scale = 1.05) =>
 
 const GOLDEN_FRACTURE_SETPIECES: Readonly<Record<number, readonly GoldenFractureSetpiece[]>> = {
   51: [pillar(-6.8, -4.8), pillar(6.8, -4.8), pillar(-5.8, 4.4), pillar(5.8, 4.4), crystal(-7.5, 0), crystal(7.5, 0), candle(-3.2, -3), candle(3.2, -3)],
-  52: [pillar(-7, -5), pillar(-2.5, 3.8), pillar(7, -1.5), crystal(-5.5, -1), crystal(4.8, 4.2), p(`${D}/shrine.gltf`, 0, -2.2, 0, 1.2, [1.2, 1.2]), candle(-3.2, 1), candle(3.2, -4)],
-  53: [p(`${D}/anvil.gltf`, 0, -1.2, 0, 1.35, [1.1, 0.9]), pillar(-7, -4.7), pillar(7, -4.7), crystal(-6.2, 3.7), crystal(6.2, 3.7), p(`${R}/Iron_Bars_Stack_Large.gltf`, -4.8, -1, 0, 1.05, [1.2, 0.8]), p(`${R}/Copper_Bars_Stack_Medium.gltf`, 4.8, -1, 0, 1.05, [1.2, 0.8])],
+  52: [pillar(-7, -5), pillar(-2.5, 3.8), pillar(7, -1.5), crystal(-5.5, -1), crystal(4.8, 4.2), p(`${H}/shrine.gltf`, 0, -2.2, 0, 1.2, [1.2, 1.2]), candle(-3.2, 1), candle(3.2, -4)],
+  53: [p(`tools/Assets/gltf/anvil.gltf`, 0, -1.2, 0, 1.35, [1.1, 0.9]), pillar(-7, -4.7), pillar(7, -4.7), crystal(-6.2, 3.7), crystal(6.2, 3.7), p(`${R}/Iron_Bars_Stack_Large.gltf`, -4.8, -1, 0, 1.05, [1.2, 0.8]), p(`${R}/Copper_Bars_Stack_Medium.gltf`, 4.8, -1, 0, 1.05, [1.2, 0.8])],
   54: [p(`${D}/rubble_large.gltf`, -7.2, -4.8, 0.18, 0.86, [1.7, 1.2]), p(`${D}/rubble_large.gltf`, 7.2, 4.6, -0.18, 0.86, [1.7, 1.2]), pillar(-5.8, 4.5), pillar(5.8, -4.5), crystal(-7, 0.5), crystal(7, -0.5), candle(-2.8, -2.8), candle(2.8, 2.8)],
   55: [p(`${D}/chest_gold.gltf`, -5.8, -1.2, Math.PI / 2, 1.08, [1.3, 0.85]), p(`${D}/chest_gold.gltf`, 5.8, -1.2, -Math.PI / 2, 1.08, [1.3, 0.85]), pillar(-7, -5), pillar(7, -5), pillar(-7, 4.5), pillar(7, 4.5), crystal(-3.2, 2.8), crystal(3.2, 2.8)],
   56: [pillar(-6.8, -4.8), pillar(-3.5, 4.4), pillar(3.5, -4.4), pillar(6.8, 4.8), crystal(-6.4, 0), crystal(0, 3.9), crystal(6.4, 0), p(`${H}/shrine_candles.gltf`, 0, -1.5, 0, 1.2, [1.2, 1.2])],
