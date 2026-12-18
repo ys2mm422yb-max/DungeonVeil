@@ -608,7 +608,7 @@ jobs:
             echo "::warning::Optional extra PNG compaction is unavailable; the unchanged evidence budget still applies."
             exit 0
           fi
-          if ! timeout --signal=TERM --kill-after=5s 330s python3 "$compactor" "$root" "$((6 * 1024 * 1024))"; then
+          if ! timeout --signal=TERM --kill-after=5s 330s python3 "$compactor" "$root" "$((7 * 1024 * 1024))"; then
             echo "::warning::Extra PNG compaction stopped; the unchanged evidence budget still applies."
           fi
       - name: Generate deterministic evidence file manifest
