@@ -556,7 +556,7 @@ jobs:
           compression-level: 9
           path: /tmp/player-death-success-evidence-${{ matrix.project }}/evidence
       - name: Upload failure traces for device
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (steps.browser-tests.outcome == 'failure')
+        if: steps.browser-tests.outcome == 'failure' && (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         uses: actions/upload-artifact@v4
         with:
           name: full-game-regression-failure-traces-${{ matrix.project }}
