@@ -4,14 +4,16 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 const project = process.env.BROWSER_PROJECT || 'android-tablet-chromium';
-assert(['android-tablet-chromium','ipad-portrait-webkit'].includes(project));
+assert(['android-tablet-chromium','ipad-portrait-webkit','android-chromium'].includes(project));
 const baseRef = 'fix/mobile-telegraphs-room-21-50-balance';
 const repo = 'ys2mm422yb-max/DungeonVeil';
 const grepInvert = 'rooms 1-50 produce stable visual evidence across the full run|full room visual evidence';
 const A = new Set('visual-room-chunks visual-audit block-20-main-menu guild-mail-equipment-visual companion-free-movement-evidence worldboss-block1 new-run-preload-deadline companion-runtime armor-cloud-restore-render full-game-smoke upgrade-prestige-mobile-hotfix loading-continuity autopilot-outside-guild menu-turn-sentinel account-profile-smoke codex-visual-library armor-balance-smoke'.split(' '));
 const B = new Set('kaykit-chapter-evidence upgrade-prestige-visual autopilot-product-journeys spectator-performance player-death-state solo-equipment-legacy guild-raid-lobby-mobile run-gift-authority visible-upgrade-prestige guild-raid-language-portals main-menu-reference solo-equipment-resume mobile-resource-upgrade transient-ui-visual-audit spectator-death-state reduced-motion-menu equipment-responsive profile-layout'.split(' '));
 const ipad=project==='ipad-portrait-webkit';
+const phone=project==='android-chromium';
 if(ipad){ const transfer='companion-free-movement-evidence'; assert(A.delete(transfer)); assert(!B.has(transfer)); B.add(transfer); }
+if(phone){ const transfer='autopilot-product-journeys'; assert(B.delete(transfer)); assert(!A.has(transfer)); A.add(transfer); }
 const skipTitle = 'Block 20 installed iPhone menu preserves portrait and touch through lifecycle';
 const configuration = ['--config=playwright.regression.config.mjs','--project='+project,'--grep-invert',grepInvert];
 const target = '69c0a8b41a057274e227a766a7ec82c0c0d5e362';
@@ -34,11 +36,16 @@ function authority(build){
    && /^[a-f0-9]{40}$/.test(pr.base.sha) && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA)
    && /^fix\/ci-fgr-ipad-pilot-\d+$/.test(pr.head.ref)
    && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-ipad-pilot -->');
- assert(ready || (ipad ? ipadDraft : draftPilot));
+ const phoneDraft=pr.draft===true && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
+   && pr.base.sha==='48b6a3169f856b1ccb592b15c92cbbe6b4238b4a'
+   && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA)
+   && /^fix\/ci-fgr-phone-pilot-\d+$/.test(pr.head.ref)
+   && typeof pr.body==='string' && pr.body.split(/\r?\n/).filter(line=>line==='<!-- dungeon-veil-fgr-phone-pilot -->').length===1;
+ assert(ready || (phone ? phoneDraft : ipad ? ipadDraft : draftPilot));
  assert(e.GITHUB_REF===`refs/pull/${pr.number}/merge` && checkout===e.GITHUB_SHA);
  assert.deepEqual(parents,[pr.base.sha,pr.head.sha]);
  assert(digest.test(build));
- return {...(ipad?{project}:{}),checkout,parents,tree:git('rev-parse','HEAD^{tree}'),build,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number};
+ return {...(ipad||phone?{project}:{}),checkout,parents,tree:git('rev-parse','HEAD^{tree}'),build,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number};
 }
 function enumerate(j){
  const rows=[];
@@ -47,13 +54,13 @@ function enumerate(j){
   const t=x.tests[0]; const file=path.basename(x.file);
   assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project);
   const stem=file.replace(/\.spec\.mjs$/,''); assert(A.has(stem)!==B.has(stem));
-  rows.push({id:x.id,file,title:x.title,group:A.has(stem)?'A':'B',t});
+  rows.push({id:x.id,file,title:x.title,...(phone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
  } visit(s.suites??[]);}}
  visit(j.suites); assert.equal(new Set(rows.map(x=>x.id)).size,rows.length);
  assert.equal(new Set(rows.map(x=>JSON.stringify([x.file,x.title]))).size,rows.length);
  assert.equal(j.errors?.length,0); return rows;
 }
-const key=r=>JSON.stringify([r.id,r.file,r.title,r.group]);
+const key=r=>JSON.stringify([r.id,r.file,r.title,r.group,...(phone?[r.line,r.column]:[])]);
 const keys=rows=>rows.map(key).sort();
 function proof(j,a){
  const m=j.config.metadata;
@@ -67,27 +74,28 @@ function validateShard(j,a,g,expected){
  proof(j,a); const rows=enumerate(j);
  assert(rows.every(x=>x.group===g));
  assert.deepEqual(keys(rows),keys(expected.filter(x=>x.group===g)));
- for(const {file,title,t} of rows){
-  const skip=file==='block-20-main-menu.spec.mjs' && title===skipTitle;
+ for(const {file,title,t,line,column} of rows){
+  const skip=(file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
+   || (phone && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1);
   assert.equal(t.results.length,1); assert.equal(t.results[0].retry,0);
   assert.equal(t.results[0].status,skip?'skipped':'passed');
   assert.equal(t.expectedStatus,skip?'skipped':'passed'); assert.equal(t.status,skip?'skipped':'expected');
  }
  const skips=rows.filter(r=>r.t.status==='skipped').length;
- assert.equal(skips,g==='A'?1:0);
+ assert.equal(skips,g==='A'?(phone?2:1):0);
  assert.deepEqual([j.stats.expected,j.stats.skipped,j.stats.unexpected,j.stats.flaky],[rows.length-skips,skips,0,0]);
 }
 function join(cat,ar,br,a,ra,rb){
  const rows=enumerate(cat);
  assert.equal(rows.length,ipad?75:76);
- assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],ipad?[34,41]:[42,34]);
+ assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],phone?[45,31]:ipad?[34,41]:[42,34]);
  for(const [receipt,group] of [[ra,'A'],[rb,'B']]) assert.deepEqual(receipt,{...a,group});
  validateShard(ar,a,'A',rows);validateShard(br,a,'B',rows);
  const reports=[ar,br];
  const start=Math.min(...reports.map(j=>Date.parse(j.stats.startTime)));
  const end=Math.max(...reports.map(j=>Date.parse(j.stats.startTime)+j.stats.duration));
  assert(Number.isFinite(start)&&Number.isFinite(end)&&end>start);
- return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:ipad?74:75,skipped:1}};
+ return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:ipad||phone?74:75,skipped:phone?2:1}};
 }
 function publish(target,report){
  // A complete file appears atomically, and an existing canonical result cannot be replaced accidentally.

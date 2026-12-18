@@ -6,8 +6,7 @@ import { createHash } from 'node:crypto';
 const CAP=25*1024*1024;
 const PROJECT='android-tablet-chromium';
 const TITLE='solo death uses an explicit visual death state before the final overlay';
-const PREFIX='player-death-solo-'+PROJECT;
-const GROUPS={evidence:{[PREFIX+'.png']:'screenshot',[PREFIX+'.trace.json']:'trace'}, video:{[PREFIX+'.webm']:'video'}};
+const PHONE='android-chromium';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 function directory(root,names){
  assert(fs.lstatSync(root).isDirectory() && path.resolve(root)===fs.realpathSync(root));
@@ -30,19 +29,36 @@ function directory(root,names){
  assert.deepEqual(lines.slice().sort(),entries.map(e=>e.sha256+'  '+e.stagedName).sort());
  return {out,total,meta};
 }
-export function verifyTerminal({evidence,video,authority}){
- const e=directory(evidence,GROUPS.evidence),v=directory(video,GROUPS.video);
+function verifyPhoneAttack(t,a){
+ assert(t.postDeathAttackObservedMs>=750);
+ assert(Object.hasOwn(a,'postDeathAttackInput'));
+ const p=t.postDeathAttackInput, lethal=t.preEmitDeathBoundary?.transitionStartedAt;
+ assert(p?.version===1&&p.key==='Space');
+ assert(Number.isFinite(p.beforeAttackAt)&&p.beforeAttackAt>=0);
+ assert.equal(p.beforeAttackAt,p.afterAttackAt);
+ assert.equal(p.afterAttackAt,t.after.playerLastAttackTime);
+ assert(Number.isFinite(lethal)&&lethal>0&&p.afterAttackAt<=lethal);
+}
+export function verifyTerminal({evidence,video,authority,project=PROJECT}){
+ assert(project===PROJECT||project===PHONE);
+ if(project===PHONE)assert.equal(authority.project,PHONE);
+ else assert.equal(authority.project??PROJECT,PROJECT);
+ const prefix='player-death-solo-'+project;
+ const e=directory(evidence,{[prefix+'.png']:'screenshot',[prefix+'.trace.json']:'trace'});
+ const v=directory(video,{[prefix+'.webm']:'video'});
  assert(e.total+v.total<=CAP);
  for(const m of [e.meta,v.meta]){
   assert.equal(m.version,1);assert.equal(m.headSha,authority.parents[1]);assert.equal(m.checkoutSha,authority.checkout);
   assert.equal(m.runId,Number(authority.run));assert.equal(m.runAttempt,Number(authority.attempt));
-  assert.equal(m.project,PROJECT);assert.equal(m.specFile,'player-death-state.spec.mjs');assert.equal(m.testTitle,TITLE);
+  assert.equal(m.project,project);assert.equal(m.specFile,'player-death-state.spec.mjs');assert.equal(m.testTitle,TITLE);
   assert.equal(m.files.length,3);assert.deepEqual(m.files,m.files.filter(x=>[...e.meta.artifactFiles,...v.meta.artifactFiles].some(y=>JSON.stringify(x)===JSON.stringify(y))));
  }
  assert.deepEqual(e.meta.files,v.meta.files); assert.deepEqual(e.meta.traceAcceptance,v.meta.traceAcceptance);
- const t=JSON.parse(e.out[PREFIX+'.trace.json']), a=e.meta.traceAcceptance;
- assert.equal(t.project,PROJECT);assert(t.before.hp>0 && t.before.status==='playing');
- assert(t.after.hp===0&&t.after.status==='gameover'&&t.after.playerLastAttackTime===0);
+ const t=JSON.parse(e.out[prefix+'.trace.json']), a=e.meta.traceAcceptance;
+ assert.equal(t.project,project);assert(t.before.hp>0 && t.before.status==='playing');
+ assert(t.after.hp===0&&t.after.status==='gameover');
+ if(project===PHONE)verifyPhoneAttack(t,a);
+ else assert.equal(t.after.playerLastAttackTime,0);
  assert.deepEqual(t.deathSequenceStates,['settling','settled']);assert.equal(t.deathSequence,'settled');
  assert.equal(t.terminalRenderMode,'frozen-final-pose');assert.equal(t.terminalRenderFrames,1);
  assert(t.postDeathAttackBlocked===true&&Number.isFinite(t.postDeathAttackObservedMs)&&t.postDeathAttackObservedMs>0);
@@ -51,7 +67,7 @@ export function verifyTerminal({evidence,video,authority}){
 }
 
 if(process.argv[1]===new URL(import.meta.url).pathname){
- const [evidence,video,receipt]=process.argv.slice(2);
+ const [evidence,video,receipt,project]=process.argv.slice(2);
  const authority=JSON.parse(fs.readFileSync(receipt,'utf8'));
- assert.equal(authority.group,'B');console.log(JSON.stringify(verifyTerminal({evidence,video,authority})));
+ assert.equal(authority.group,'B');console.log(JSON.stringify(verifyTerminal({evidence,video,authority,project})));
 }
