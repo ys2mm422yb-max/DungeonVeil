@@ -150,6 +150,29 @@ jobs:
                and ((($pr.body // "") | split("\n") | map(rtrimstr("\r")) | index("<!-- dungeon-veil-fgr-tablet-pilot -->")) != null)
              ' "$GITHUB_EVENT_PATH" >/dev/null; then
             pilot=true
+          elif [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
+                  "$GITHUB_REPOSITORY" == 'ys2mm422yb-max/DungeonVeil' &&
+                  "$PR_NUMBER" =~ ^[1-9][0-9]*$ &&
+                  "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" &&
+                  "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ &&
+                  "$PR_BASE_SHA" =~ ^[a-f0-9]{40}$ && "$PR_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+               jq -e --arg repo "$GITHUB_REPOSITORY" --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" --argjson number "$PR_NUMBER" '
+                 .pull_request as $pr |
+                 ($pr.number == $number) and ($pr.draft == false)
+                 and ($pr.base.ref == "fix/mobile-telegraphs-room-21-50-balance")
+                 and ($pr.base.repo.full_name == $repo) and ($pr.head.repo.full_name == $repo)
+                 and ($pr.base.sha == $base) and ($pr.head.sha == $head)
+               ' "$GITHUB_EVENT_PATH" >/dev/null &&
+               jq -e --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" '
+                 .schema_version == 1 and .event_name == "pull_request" and .draft == false
+                 and .resolved_mode == "full" and .base_sha == $base and .head_sha == $head
+                 and .adaptive_plan.status == "valid" and .binding_history.status == "clear"
+               ' "$receipt" >/dev/null &&
+               merge_json="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" 2>/dev/null)" &&
+               jq -e --arg merge "$GITHUB_SHA" --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" '
+                 .sha == $merge and ([.parents[].sha] == [$base, $head])
+               ' <<< "$merge_json" >/dev/null; then
+            pilot=true
           fi
           echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           cp "$receipt" full-game-regression-selection-receipt.json

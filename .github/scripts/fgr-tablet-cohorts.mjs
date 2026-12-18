@@ -21,8 +21,13 @@ function authority(build){
  const pr=read(e.GITHUB_EVENT_PATH).pull_request;
  const checkout=git('rev-parse','HEAD');
  const parents=git('show','-s','--format=%P','HEAD').split(' ');
- assert(e.GITHUB_EVENT_NAME==='pull_request' && e.GITHUB_REPOSITORY===repo && pr?.draft === true && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-tablet-pilot -->'));
- assert(pr.base.ref===baseRef && pr.base.sha===target && pr.head.repo.full_name===repo && /^fix\/ci-fgr-tablet-pilot-\d+$/.test(pr.head.ref));
+ assert(e.GITHUB_EVENT_NAME==='pull_request' && e.GITHUB_REPOSITORY===repo && pr);
+ assert(pr.base.ref===baseRef && pr.head.repo.full_name===repo);
+ const draftPilot=pr.draft===true && pr.base.sha===target && /^fix\/ci-fgr-tablet-pilot-\d+$/.test(pr.head.ref)
+   && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-tablet-pilot -->');
+ const ready=pr.draft===false && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
+   && /^[a-f0-9]{40}$/.test(pr.base.sha) && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA);
+ assert(draftPilot || ready);
  assert(e.GITHUB_REF===`refs/pull/${pr.number}/merge` && checkout===e.GITHUB_SHA);
  assert.deepEqual(parents,[pr.base.sha,pr.head.sha]);
  assert(digest.test(build));
