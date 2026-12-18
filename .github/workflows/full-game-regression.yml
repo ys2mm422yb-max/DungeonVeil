@@ -207,7 +207,7 @@ jobs:
             ipad_pilot=true
           fi
           echo "ipad-pilot=$ipad_pilot" >> "$GITHUB_OUTPUT"
-          phone_pilot=false
+          phone_pilot="$ready_pilots"
           if [[ "$PR_BASE_SHA" == '48b6a3169f856b1ccb592b15c92cbbe6b4238b4a' &&
                   "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
                   "$GITHUB_REPOSITORY" == 'ys2mm422yb-max/DungeonVeil' &&
