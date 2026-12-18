@@ -51,6 +51,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       mode: ${{ steps.select.outputs.mode }}
+      tablet-pilot: ${{ steps.select.outputs.tablet-pilot }}
     steps:
       - name: Check out exact requested head
         uses: actions/checkout@v4
@@ -137,6 +138,20 @@ jobs:
           mode="$(tr -d '[:space:]' < "$mode_file")"
           [[ "$mode" == 'omit' || "$mode" == 'smoke' || "$mode" == 'full' ]]
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          pilot=false
+          if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request ]] &&
+             jq -e --arg repo "$GITHUB_REPOSITORY" '
+               .pull_request as $pr
+               | ($pr.draft == true)
+               and ($pr.head.repo.full_name == $repo)
+               and ($pr.head.ref | test("^fix/ci-fgr-tablet-pilot-[0-9]+$"))
+               and ($pr.base.ref == "fix/mobile-telegraphs-room-21-50-balance")
+               and ($pr.base.sha == "69c0a8b41a057274e227a766a7ec82c0c0d5e362")
+               and ((($pr.body // "") | split("\n") | map(rtrimstr("\r")) | index("<!-- dungeon-veil-fgr-tablet-pilot -->")) != null)
+             ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            pilot=true
+          fi
+          echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           cp "$receipt" full-game-regression-selection-receipt.json
       - name: Upload exact-head selection receipt
         uses: actions/upload-artifact@v4
@@ -150,6 +165,8 @@ jobs:
   static-regression:
     needs: fgr-plan
     if: needs.fgr-plan.outputs.mode != 'omit'
+    outputs:
+      tablet-build: ${{ steps.tablet-build.outputs.sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -212,10 +229,19 @@ jobs:
           BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg run build
           test -f artifacts/dungeon-rpg/dist/public/index.html
           grep -q '/DungeonVeil/' artifacts/dungeon-rpg/dist/public/index.html
+      - name: Fingerprint the existing immutable production build for the Draft pilot
+        if: needs.fgr-plan.outputs.tablet-pilot == 'true'
+        id: tablet-build
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="$(node .github/scripts/fgr-tablet-build-digest.mjs artifacts/dungeon-rpg/dist/public)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - name: Reuse production output in browser jobs
         uses: actions/upload-artifact@v4
         with:
-          name: dungeon-veil-pages-build-${{ github.sha }}
+          name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) || format('dungeon-veil-pages-build-{0}', github.sha) }}
           retention-days: 1
           compression-level: 9
           path: artifacts/dungeon-rpg/dist/public
@@ -329,6 +355,7 @@ jobs:
         run: exit 1
 
   browser-regression:
+    name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && matrix.project == 'android-tablet-chromium' && 'browser-regression (stock Android tablet inactive for pilot)' || format('browser-regression ({0}, {1})', matrix.project, matrix.browser) }}
     if: needs.fgr-plan.outputs.mode == 'full'
     needs: [fgr-plan, static-regression]
     runs-on: ubuntu-24.04
@@ -350,34 +377,43 @@ jobs:
       BROWSER_PROJECT: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v4
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
       - uses: pnpm/action-setup@v4
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         with:
           version: 10
       - uses: actions/setup-node@v4
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         with:
           node-version: 22
           cache: pnpm
       - name: Install workspace
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         run: pnpm install --frozen-lockfile
       - name: Install deterministic browser runner
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
       - name: Restore browser engine cache
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         id: browser-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}
       - name: Install browser system dependencies
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         run: bash .github/scripts/install-playwright-deps-bounded.sh ${{ matrix.browser }}
       - name: Install browser engine
-        if: steps.browser-cache.outputs.cache-hit != 'true'
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (steps.browser-cache.outputs.cache-hit != 'true')
         run: pnpm --dir artifacts/dungeon-rpg exec playwright install ${{ matrix.browser }}
       - name: Download production output
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         uses: actions/download-artifact@v4
         with:
-          name: dungeon-veil-pages-build-${{ github.sha }}
+          name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) || format('dungeon-veil-pages-build-{0}', github.sha) }}
           path: artifacts/dungeon-rpg/dist/public
       - name: Test complete non-room regression on current portrait mobile device
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         id: browser-tests
         continue-on-error: true
         shell: bash
@@ -396,7 +432,7 @@ jobs:
             --project="$BROWSER_PROJECT" \
             --grep-invert "$GREP_INVERT"
       - name: Build compact Playwright failure summary
-        if: steps.browser-tests.outcome == 'failure'
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (steps.browser-tests.outcome == 'failure')
         shell: bash
         run: |
           node <<'NODE'
@@ -440,7 +476,7 @@ jobs:
           fs.writeFileSync('/tmp/playwright-failure.md', lines.join('\n').slice(0, 60000));
           NODE
       - name: Publish Playwright failure summary to pull request
-        if: steps.browser-tests.outcome == 'failure' && github.event_name == 'pull_request'
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (steps.browser-tests.outcome == 'failure' && github.event_name == 'pull_request')
         uses: actions/github-script@v7
         with:
           script: |
@@ -458,7 +494,7 @@ jobs:
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
       - name: Upload compact regression manifest
-        if: always()
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (always())
         uses: actions/upload-artifact@v4
         with:
           name: full-game-regression-results-${{ matrix.project }}
@@ -470,9 +506,11 @@ jobs:
             /tmp/dungeon-veil-preview.log
       - name: Prepare focused successful solo-death evidence
         if: >-
-          steps.browser-tests.outcome == 'success' &&
-          github.event_name == 'pull_request' &&
-          (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (
+            steps.browser-tests.outcome == 'success' &&
+            github.event_name == 'pull_request' &&
+            (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          )
         shell: bash
         run: |
           node artifacts/dungeon-rpg/scripts/prepare-player-death-success-evidence.mjs \
@@ -491,9 +529,11 @@ jobs:
             "/tmp/player-death-success-evidence-${BROWSER_PROJECT}/evidence"
       - name: Upload focused successful solo-death video
         if: >-
-          steps.browser-tests.outcome == 'success' &&
-          github.event_name == 'pull_request' &&
-          (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (
+            steps.browser-tests.outcome == 'success' &&
+            github.event_name == 'pull_request' &&
+            (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          )
         uses: actions/upload-artifact@v4
         with:
           name: player-death-success-video-${{ github.event.pull_request.head.sha }}-${{ matrix.project }}
@@ -503,9 +543,11 @@ jobs:
           path: /tmp/player-death-success-evidence-${{ matrix.project }}/video
       - name: Upload focused successful solo-death trace and screenshot
         if: >-
-          steps.browser-tests.outcome == 'success' &&
-          github.event_name == 'pull_request' &&
-          (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (
+            steps.browser-tests.outcome == 'success' &&
+            github.event_name == 'pull_request' &&
+            (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
+          )
         uses: actions/upload-artifact@v4
         with:
           name: player-death-success-proof-${{ github.event.pull_request.head.sha }}-${{ matrix.project }}
@@ -514,7 +556,7 @@ jobs:
           compression-level: 9
           path: /tmp/player-death-success-evidence-${{ matrix.project }}/evidence
       - name: Upload failure traces for device
-        if: steps.browser-tests.outcome == 'failure'
+        if: steps.browser-tests.outcome == 'failure' && (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium')
         uses: actions/upload-artifact@v4
         with:
           name: full-game-regression-failure-traces-${{ matrix.project }}
@@ -526,5 +568,184 @@ jobs:
             artifacts/dungeon-rpg/test-results/**/*.webm
             artifacts/dungeon-rpg/test-results/**/test-failed-*.png
       - name: Fail browser regression after diagnostics
-        if: steps.browser-tests.outcome == 'failure'
+        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (steps.browser-tests.outcome == 'failure')
         run: exit 1
+
+  tablet-fgr-pilot-shards:
+    needs: [fgr-plan, static-regression]
+    if: needs.fgr-plan.outputs.tablet-pilot == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cohort: [A, B]
+    env:
+      COHORT: ${{ matrix.cohort }}
+      EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
+      BROWSER_PROJECT: android-tablet-chromium
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
+      - name: Restore browser engine cache
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-chromium
+      - run: bash .github/scripts/install-playwright-deps-bounded.sh chromium
+      - if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir artifacts/dungeon-rpg exec playwright install chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) }}
+          path: artifacts/dungeon-rpg/dist/public
+      - name: Exact shared build, stock discovery and untouched Playwright cohort
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/fgr-tablet-pilot"
+          mkdir -p "$stage"
+          exec > >(tee "$RUNNER_TEMP/fgr-tablet-step.log") 2>&1
+          app=artifacts/dungeon-rpg
+          script=.github/scripts/fgr-tablet-cohorts.mjs
+          test "$(node .github/scripts/fgr-tablet-build-digest.mjs "$app/dist/public")" = "$EXPECTED_BUILD"
+          pnpm --dir "$app" exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > /tmp/dungeon-veil-preview.log 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$RUNNER_TEMP/fgr-served-index.html"
+          cmp "$RUNNER_TEMP/fgr-served-index.html" "$app/dist/public/index.html"
+          node "$script" args ALL > "$RUNNER_TEMP/fgr-all.args"
+          node "$script" args "$COHORT" > "$RUNNER_TEMP/fgr-cohort.args"
+          mapfile -t all < "$RUNNER_TEMP/fgr-all.args"
+          mapfile -t args < "$RUNNER_TEMP/fgr-cohort.args"
+          if [[ "$COHORT" == A ]]; then
+            PLAYWRIGHT_JSON_OUTPUT_FILE="$stage/catalog.json" pnpm --dir "$app" exec playwright test "${all[@]}" --list --reporter=json
+          fi
+          timeout --signal=TERM --kill-after=30s 65m pnpm --dir "$app" exec playwright test "${args[@]}"
+          cp "$app/test-results/full-game-results.json" "$stage/report.json"
+          cp /tmp/dungeon-veil-preview.log "$stage/preview.log"
+          node "$script" receipt "$COHORT" "$EXPECTED_BUILD" "$stage/report.json" "$stage/catalog.json" > "$stage/receipt.json"
+          if [[ "$COHORT" == B ]]; then
+            node "$app/scripts/prepare-player-death-success-evidence.mjs" \
+              --report "$app/test-results/full-game-results.json" \
+              --results-root "$app/test-results" --output-root "$stage/player-death-success-evidence-android-tablet-chromium" \
+              --project "$BROWSER_PROJECT" --head-sha "$HEAD_SHA" --checkout-sha "$GITHUB_SHA" \
+              --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+            node "$app/scripts/assert-artifact-budget.mjs" --max-mb 25 \
+              --label "focused player-death success evidence $BROWSER_PROJECT" \
+              "$stage/player-death-success-evidence-android-tablet-chromium/video" "$stage/player-death-success-evidence-android-tablet-chromium/evidence"
+          fi
+      - name: Upload successful bounded cohort report and scoped original terminal proof
+        uses: actions/upload-artifact@v4
+        with:
+          name: fgr-tablet-pilot-${{ matrix.cohort }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fgr-tablet-pilot
+          if-no-files-found: error
+          retention-days: 1
+      - name: Preserve early diagnostics and ordinary browser failure originals
+        if: always() && failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fgr-tablet-pilot-failure-${{ matrix.cohort }}-attempt-${{ github.run_attempt }}
+          path: |
+            /tmp/dungeon-veil-preview.log
+            ${{ runner.temp }}/fgr-tablet-step.log
+            artifacts/dungeon-rpg/test-results/full-game-results.json
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/*.webm
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+          if-no-files-found: warn
+          retention-days: 5
+          compression-level: 9
+
+  tablet-fgr-pilot-join:
+    name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && 'browser-regression (android-tablet-chromium, chromium)' || 'tablet-fgr-pilot-join (inactive)' }}
+    needs: [fgr-plan, static-regression, tablet-fgr-pilot-shards]
+    if: always() && !cancelled() && needs.fgr-plan.outputs.tablet-pilot == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    env:
+      EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
+      SHARD_RESULT: ${{ needs.tablet-fgr-pilot-shards.result }}
+      BUILD_RESULT: ${{ needs.static-regression.result }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Require both current-attempt cohorts (use Re-run all jobs if failed)
+        run: test "$BUILD_RESULT" = success && test "$SHARD_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: fgr-tablet-pilot-A-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fgr-a
+      - uses: actions/download-artifact@v4
+        with:
+          name: fgr-tablet-pilot-B-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fgr-b
+      - name: Verify both reports and original proof; publish a single canonical result
+        shell: bash
+        run: |
+          set -euo pipefail
+          a="$RUNNER_TEMP/fgr-a"
+          b="$RUNNER_TEMP/fgr-b"
+          app=artifacts/dungeon-rpg
+          mkdir -p "$app/test-results"
+          node .github/scripts/fgr-tablet-cohorts.mjs join "$a/catalog.json" "$a/report.json" "$b/report.json" \
+            "$a/receipt.json" "$b/receipt.json" "$EXPECTED_BUILD" "$app/test-results/full-game-results.json"
+          node .github/scripts/fgr-terminal-proof.mjs "$b/player-death-success-evidence-android-tablet-chromium/evidence" "$b/player-death-success-evidence-android-tablet-chromium/video" "$b/receipt.json"
+          { echo '[Cohort A]'; cat "$a/preview.log"; echo '[Cohort B]'; cat "$b/preview.log"; } > /tmp/dungeon-veil-preview.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-game-regression-results-android-tablet-chromium
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
+          overwrite: true
+          path: |
+            artifacts/dungeon-rpg/test-results/full-game-results.json
+            /tmp/dungeon-veil-preview.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: player-death-success-video-${{ github.event.pull_request.head.sha }}-android-tablet-chromium
+          path: ${{ runner.temp }}/fgr-b/player-death-success-evidence-android-tablet-chromium/video
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 9
+          overwrite: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: player-death-success-proof-${{ github.event.pull_request.head.sha }}-android-tablet-chromium
+          path: ${{ runner.temp }}/fgr-b/player-death-success-evidence-android-tablet-chromium/evidence
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 9
+          overwrite: true
