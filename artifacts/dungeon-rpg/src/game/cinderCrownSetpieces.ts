@@ -21,11 +21,11 @@ const furnace = (x: number, z: number, scale = 1) =>
 const crownStone = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${D}/table_long_decorated_A.gltf`, x, z, rotation, scale, [1.7 * scale, 0.8 * scale]);
 const crystal = (x: number, z: number, scale = 1) =>
-  p(`${R}/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
+  p(`dv-originals/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
 const rubble = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${D}/rubble_large.gltf`, x, z, rotation, scale, [1.35 * scale, 0.9 * scale]);
 const rune = (x: number, z: number, scale = 1) =>
-  p(`${D}/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
+  p(`dv-originals/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
 const cinderMarker = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${H}/gravestone.gltf`, x, z, rotation, scale, [0.7 * scale, 0.45 * scale]);
 
