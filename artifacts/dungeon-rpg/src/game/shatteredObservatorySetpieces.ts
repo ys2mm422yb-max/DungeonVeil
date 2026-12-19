@@ -15,11 +15,11 @@ const p = (
 ): RoomSetpiece & { y?: number } => ({ model, x, y, z, rotation, scale, collider });
 
 const lens = (x: number, z: number, rotation = 0, scale = 1) =>
-  p(`${R}/Crystal_Large.gltf`, x, z, rotation, scale, [0.8 * scale, 0.8 * scale]);
+  p(`dv-originals/Crystal_Large.gltf`, x, z, rotation, scale, [0.8 * scale, 0.8 * scale]);
 const pillar = (x: number, z: number, scale = 1) =>
   p(`${D}/barrier_column.gltf`, x, z, 0, scale, [0.9 * scale, 0.9 * scale]);
 const rune = (x: number, z: number, scale = 1) =>
-  p(`${D}/circle_magic.gltf`, x, z, 0, scale, undefined, 0.03);
+  p(`dv-originals/circle_magic.gltf`, x, z, 0, scale, undefined, 0.03);
 const candles = (x: number, z: number, scale = 1) =>
   p(`${H}/shrine_candles.gltf`, x, z, 0, scale, [1.0 * scale, 1.0 * scale]);
 

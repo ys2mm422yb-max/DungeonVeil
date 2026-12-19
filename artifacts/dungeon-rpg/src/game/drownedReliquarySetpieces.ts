@@ -17,9 +17,9 @@ const p = (
 const column = (x: number, z: number, scale = 1) =>
   p(`${D}/barrier_column.gltf`, x, z, 0, scale, [0.9 * scale, 0.9 * scale]);
 const crystal = (x: number, z: number, scale = 1) =>
-  p(`${R}/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
+  p(`dv-originals/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
 const rune = (x: number, z: number, scale = 1) =>
-  p(`${D}/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
+  p(`dv-originals/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
 const grave = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${H}/gravestone.gltf`, x, z, rotation, scale, [0.7 * scale, 0.45 * scale]);
 const rubble = (x: number, z: number, rotation = 0, scale = 1) =>
