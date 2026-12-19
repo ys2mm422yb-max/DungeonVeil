@@ -27,7 +27,7 @@ const rubble = (x: number, z: number, rotation = 0, scale = 1) =>
 const rune = (x: number, z: number, scale = 1) =>
   p(`${D}/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
 const cinderMarker = (x: number, z: number, rotation = 0, scale = 1) =>
-  p(`${H}/gravestone_A.gltf`, x, z, rotation, scale, [0.7 * scale, 0.45 * scale]);
+  p(`${H}/gravestone.gltf`, x, z, rotation, scale, [0.7 * scale, 0.45 * scale]);
 
 const SETPIECES: Readonly<Record<number, readonly RoomSetpiece[]>> = {
   81: [column(-7.7, -4.8, 1.15), column(7.7, -4.8, 1.15), furnace(-5.8, 4.5, 1.1), furnace(5.8, 4.5, 1.1), rubble(0, 5.1, 0, 1.05)],
