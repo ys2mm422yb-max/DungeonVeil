@@ -39,13 +39,17 @@ function measure() {
   };
 }
 
+export function isAppleStandaloneMenu(): boolean {
+  return typeof navigator !== 'undefined' && (navigator as Navigator & { standalone?: boolean }).standalone === true;
+}
+
 export function StandaloneDisplayDiagnostic({ language, headerPreview, onToggleHeaderPreview }: {
   language: 'de' | 'en';
   headerPreview: boolean;
   onToggleHeaderPreview: () => void;
 }) {
   const [values, setValues] = useState<ReturnType<typeof measure> | null>(null);
-  if ((navigator as Navigator & { standalone?: boolean }).standalone !== true) return null;
+  if (!isAppleStandaloneMenu()) return null;
   const de = language === 'de';
   return <div className="mt-2 border-t border-amber-100/12 px-1 pt-1.5">
     <button type="button" aria-expanded={values !== null} aria-controls={values ? 'standalone-display-diagnostic-values' : undefined}
@@ -66,7 +70,9 @@ export function StandaloneDisplayDiagnostic({ language, headerPreview, onToggleH
       <button type="button" aria-pressed={headerPreview} data-testid="standalone-display-header-preview"
         onClick={onToggleHeaderPreview}
         className="dv-menu-header-preview-toggle mt-2 min-h-11 w-full rounded-lg border border-amber-100/20 px-2 text-left text-xs font-semibold text-amber-100 focus-visible:outline focus-visible:outline-2">
-        {de ? 'Kopfzeile tiefer anzeigen' : 'Show header lower'}
+        {headerPreview
+          ? (de ? 'Kopfzeile oben anzeigen' : 'Show header higher')
+          : (de ? 'Kopfzeile tiefer anzeigen' : 'Show header lower')}
       </button>
       <p className="mt-1 text-white/65">{de ? 'Keine Daten werden gesendet.' : 'No data is sent.'}</p>
     </div>}
