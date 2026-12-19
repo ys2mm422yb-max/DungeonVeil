@@ -40,7 +40,7 @@ export function SettingsScreen({ onBack, onSaveDeleted }: Props) {
   ><div className="text-[10px] font-black uppercase tracking-[.12em]">{label}</div><div className="mt-1 text-[7px] leading-relaxed opacity-70">{detail}</div>{active && <div className="mt-2 text-[6px] font-black uppercase tracking-[.14em] text-emerald-200">{de ? 'Aktiv' : 'Active'}</div>}</button>;
 
   return <div className="fixed inset-0 z-50 flex flex-col bg-background" style={{ touchAction: 'auto' }}>
-    <div className="shrink-0 flex items-center gap-3 px-5 pt-safe-top pt-6 pb-4 border-b border-white/8">
+    <div className="shrink-0 flex items-center gap-3 px-5 pt-[max(24px,calc(env(safe-area-inset-top,0px)+12px))] pb-4 border-b border-white/8">
       <button aria-label={de ? 'Zurück' : 'Back'} onPointerDown={event => { event.preventDefault(); onBack(); }} className="w-10 h-10 flex items-center justify-center rounded-xl border border-white/10 text-white/70 active:scale-90 transition-transform text-xl">‹</button>
       <h1 className="font-serif text-xl text-white/90 tracking-widest">{t.settings}</h1>
     </div>
