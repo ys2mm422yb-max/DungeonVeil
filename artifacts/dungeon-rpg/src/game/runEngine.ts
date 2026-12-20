@@ -647,12 +647,13 @@ export class GameEngine {
         const ex = enemy.x + enemy.width / 2;
         const ey = enemy.y + enemy.height / 2;
         const warningColor = archetype === 'dragon' ? (this.state.floor === 50 ? '#765cff' : '#ff633d') : archetype === 'guardian' ? '#e8a45d' : '#e6c987';
+        const room10RangeWarning = this.state.floor === 10 && enemy.enemyType === 'boss';
         this.state.effects.push({
-          id: `telegraph-${time}-${enemy.id}`,
+          id: `telegraph-${room10RangeWarning ? 'room10-range-' : ''}${time}-${enemy.id}`,
           x: ex,
           y: ey,
           radius: 0,
-          maxRadius: Math.max(30, plan.attackRange * 0.58),
+          maxRadius: room10RangeWarning ? plan.attackRange * 1.18 : Math.max(30, plan.attackRange * 0.58),
           color: warningColor,
           lifeTime: 0,
           maxLifeTime: windupMs,
