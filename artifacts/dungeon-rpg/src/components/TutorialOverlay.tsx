@@ -6,6 +6,7 @@ type Props = {
   getEngine: () => GameEngine | null;
   language: 'de' | 'en';
   suspended?: boolean;
+  portalRouteHint?: string;
   resumeProtectionRef?: Ref<(engine: GameEngine) => void>;
 };
 
@@ -71,7 +72,7 @@ function applyTutorialProtection(engine: GameEngine, step: number) {
   }
 }
 
-export function TutorialOverlay({ getEngine, language, suspended = false, resumeProtectionRef }: Props) {
+export function TutorialOverlay({ getEngine, language, suspended = false, resumeProtectionRef, portalRouteHint }: Props) {
   const de = language === 'de';
   const [open, setOpen] = useState(() => shouldShowTutorial());
   const [step, setStep] = useState(0);
@@ -152,6 +153,7 @@ export function TutorialOverlay({ getEngine, language, suspended = false, resume
         </div>
       </div>
 
+      {portalRouteHint && <p data-testid="run-room1-portal-cue-tutorial" className="mt-3 rounded-lg border border-violet-300/25 bg-violet-400/10 px-2.5 py-2 text-xs font-semibold leading-snug text-violet-100">{portalRouteHint}</p>}
       {step === 0 && <div className="mt-3">
         <div className="mb-1 flex justify-between text-[7px] font-black uppercase tracking-[.16em] text-white/30"><span>{de ? 'Bewegung' : 'Movement'}</span><span>{Math.round(movementProgress * 100)}%</span></div>
         <div className="h-1.5 overflow-hidden rounded-full bg-white/8"><div className="h-full bg-gradient-to-r from-amber-600 to-amber-200 transition-[width]" style={{ width: `${movementProgress * 100}%` }} /></div>
