@@ -14,7 +14,7 @@ import { loadPlayerProfile, PLAYER_PROFILE_EVENT, recordPlayerProfileProgress, t
 import { PLAYER_NAME_CHANGE_EVENT } from '../../game/playerNameChange';
 import { MainMenuDungeonScene } from '../MainMenuDungeonScene';
 import { MainMenuUpdateGate } from '../MainMenuUpdateGate';
-import { StandaloneDisplayDiagnostic } from '../StandaloneDisplayDiagnostic';
+import { isAppleStandaloneMenu, StandaloneDisplayDiagnostic } from '../StandaloneDisplayDiagnostic';
 import './standaloneMenuHeaderPreview.css';
 import { DailyQuestPanel } from '../DailyQuestPanel';
 import { OnlinePanel } from '../OnlinePanel';
@@ -121,7 +121,7 @@ export function MainMenuScreen(props: Props) {
   const [retention, setRetention] = useState<RetentionProfile>(loadRetentionProfile);
   const [profile, setProfile] = useState<PlayerProfileProgress>(loadPlayerProfile);
   const [overlay, setOverlay] = useState<Overlay>(null);
-  const [headerPreview, setHeaderPreview] = useState(false);
+  const [headerPreview, setHeaderPreview] = useState(isAppleStandaloneMenu);
   const toggleHeaderPreview = () => {
     setHeaderPreview(active => !active);
     setOverlay(null);

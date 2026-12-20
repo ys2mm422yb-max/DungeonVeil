@@ -500,7 +500,7 @@ test('Block 20 upper-menu comparison is reversible and isolated to tall installe
   await seedBlock20State(page);
   await page.addInitScript(installed => {
     Object.defineProperty(navigator, 'standalone', {
-      configurable: true, get: () => installed && !window.__dvOrdinarySafari,
+      configurable: true, get: () => installed && sessionStorage.getItem('dv-test-block20-ordinary-safari') !== '1',
     });
   }, browserName === 'webkit');
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -528,20 +528,27 @@ test('Block 20 upper-menu comparison is reversible and isolated to tall installe
   const closeOptions = () => page.getByRole('button', { name: 'Optionsmenü schließen' }).tap();
   const openDiagnostic = () => page.getByTestId('standalone-display-diagnostic-toggle').tap();
   const preview = page.getByTestId('standalone-display-header-preview');
-  const before = await geometry();
+  const first = await geometry();
   await openOptions();
   if (browserName === 'webkit') await openDiagnostic();
   if (!phoneWebKit) {
     await expect(preview).toBeHidden();
     await closeOptions();
-    expect(await geometry()).toEqual(before);
+    expect(await geometry()).toEqual(first);
     expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
     return;
   }
+  await expect(preview).toHaveAttribute('aria-pressed', 'true');
+  await preview.tap();
+  await expect(locate('options-panel')).toBeHidden();
+  const before = await geometry();
+  await openOptions();
+  await openDiagnostic();
   await expect(preview).toHaveAttribute('aria-pressed', 'false');
   await preview.tap();
   await expect(locate('options-panel')).toBeHidden();
   const after = await geometry();
+  expect(after).toEqual(first);
   for (let i = 0; i < 4; i++) {
     expect(after[i]).toEqual({ ...before[i], y: before[i].y + 33 });
   }
@@ -579,17 +586,56 @@ test('Block 20 upper-menu comparison is reversible and isolated to tall installe
   expect(await geometry()).toEqual(before);
   await capture(page, 'standalone-header-comparison-original', testInfo.project.name);
 
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect.poll(geometry).toEqual(first);
   await openOptions();
   await openDiagnostic();
-  await preview.tap();
-  await page.reload({ waitUntil: 'domcontentloaded' });
-  expect(await geometry()).toEqual(before);
+  await expect(preview).toHaveAttribute('aria-pressed', 'true');
+  await closeOptions();
 
-  await page.evaluate(() => { window.__dvOrdinarySafari = true; });
+  await page.evaluate(() => { sessionStorage.setItem('dv-test-block20-ordinary-safari', '1'); });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect.poll(geometry).toEqual(before);
+  expect(await page.evaluate(() => navigator.standalone)).toBe(false);
   await openOptions();
   await expect(page.getByTestId('standalone-display-diagnostic-toggle')).toBeHidden();
   await expect(preview).toBeHidden();
   await closeOptions();
   expect(await geometry()).toEqual(before);
+  expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
+});
+
+test('Block 20 Settings header and back button clear the portrait top safe area', async ({ page, browserName }, testInfo) => {
+  const simulatedInset = browserName === 'webkit' && page.viewportSize().width < 600 ? 47 : 0;
+  if (simulatedInset) await page.setViewportSize({ width: 390, height: 797 });
+  const appOrigin = new URL(APP_URL).origin;
+  // Browser emulation has no hardware inset. Substitute just the CSS env value
+  // on the app's own sheets and test the rendered controls, not iOS compositing.
+  const emulateTopInset = async route => {
+    const response = await route.fetch();
+    const sheet = await response.text();
+    await route.fulfill({ response, body: sheet.replace(/env\(safe-area-inset-top(?:,\s*0px)?\)/g, `${simulatedInset}px`) });
+  };
+  if (simulatedInset) await page.route(url => url.origin === appOrigin && url.pathname.endsWith('.css'), emulateTopInset);
+  const runtimeIssues = attachRuntimeMonitor(page);
+  await seedBlock20State(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await gotoMenu(page);
+  const oldViewport = await page.locator('#root').boundingBox();
+  await page.getByTestId('main-menu-settings-button').tap();
+  await page.getByTestId('main-menu-options-panel').getByRole('button', { name: 'Einstellungen' }).tap();
+  const heading = page.getByRole('heading', { name: 'Einstellungen' });
+  const back = page.getByRole('button', { name: 'Zurück', exact: true });
+  await expect(heading).toBeVisible();
+  expect((await back.boundingBox()).y).toBe(Math.max(24, simulatedInset + 12));
+  expect((await heading.boundingBox()).y).toBeGreaterThanOrEqual(simulatedInset + 12);
+  await expect(page.getByTestId('contrast-mode-standard')).toBeInViewport();
+  const lowerSetting = page.getByTestId('joystick-mode-floating');
+  await lowerSetting.scrollIntoViewIfNeeded();
+  await expect(lowerSetting).toBeInViewport();
+  await capture(page, 'settings-safe-top', testInfo.project.name);
+  await back.tap();
+  await expect(heading).toHaveCount(0);
+  expect(await page.locator('#root').boundingBox()).toEqual(oldViewport);
   expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
 });

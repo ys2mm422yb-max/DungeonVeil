@@ -84,7 +84,20 @@ function traceTiming(trace) {
   };
 }
 
+function acceptsPhoneAttackProof(trace) {
+  const proof = trace.postDeathAttackInput;
+  const lethalAt = trace.preEmitDeathBoundary?.transitionStartedAt;
+  return proof?.version === 1 && proof.key === 'Space'
+    && Number.isFinite(proof.beforeAttackAt) && proof.beforeAttackAt >= 0
+    && proof.beforeAttackAt === proof.afterAttackAt
+    && proof.afterAttackAt === trace.after?.playerLastAttackTime
+    && Number.isFinite(lethalAt) && lethalAt > 0 && proof.afterAttackAt <= lethalAt;
+}
+
 function validateTrace(trace, project) {
+  if (project === 'android-chromium' && !acceptsPhoneAttackProof(trace)) {
+    fail('Android phone trace must prove the same observed attack marker before and after Space, no later than death');
+  }
   if (trace.project !== project) fail(`trace project ${trace.project ?? '<missing>'} does not match ${project}`);
   const timing = traceTiming(trace);
   if (!Number.isFinite(timing.observedMs) || timing.observedMs < 0 || timing.observedMs > 2_000) {
@@ -195,6 +208,7 @@ export async function prepareEvidence(options) {
       terminalRenderFrames: traceJson.terminalRenderFrames,
       postDeathAttackObservedMs: traceJson.postDeathAttackObservedMs,
       postDeathAttackBlocked: traceJson.postDeathAttackBlocked,
+      ...(project === 'android-chromium' ? { postDeathAttackInput: traceJson.postDeathAttackInput } : {}),
     },
     files,
   };

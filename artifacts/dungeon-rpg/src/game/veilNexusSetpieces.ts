@@ -19,15 +19,15 @@ const column = (x: number, z: number, scale = 1) =>
 const portal = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${D}/wall_corner_gated.gltf`, x, z, rotation, scale, [1.4 * scale, 0.7 * scale]);
 const crystal = (x: number, z: number, scale = 1) =>
-  p(`${R}/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
+  p(`dv-originals/Crystal_Large.gltf`, x, z, 0, scale, [0.8 * scale, 0.8 * scale]);
 const rune = (x: number, z: number, scale = 1) =>
-  p(`${D}/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
+  p(`dv-originals/circle_magic.gltf`, x, z, 0, scale, undefined, 0.025);
 const rubble = (x: number, z: number, rotation = 0, scale = 1) =>
   p(`${D}/rubble_large.gltf`, x, z, rotation, scale, [1.25 * scale, 0.85 * scale]);
 const shrine = (x: number, z: number, scale = 1) =>
   p(`${H}/shrine_candles.gltf`, x, z, 0, scale, [0.9 * scale, 0.9 * scale]);
 const core = (x: number, z: number, scale = 1) =>
-  p(`${R}/Crystal_Large.gltf`, x, z, 0, scale, [1.0 * scale, 1.0 * scale], 0.35);
+  p(`dv-originals/Crystal_Large.gltf`, x, z, 0, scale, [1.0 * scale, 1.0 * scale], 0.35);
 
 const SETPIECES: Readonly<Record<number, readonly RoomSetpiece[]>> = {
   91: [portal(-7.6, -4.8, 0.2, 1.1), portal(7.6, -4.8, -0.2, 1.1), crystal(-5.6, 4.6, 0.95), crystal(5.6, 4.6, 0.95), rune(0, 4.9, 1.35)],

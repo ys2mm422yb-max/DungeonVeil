@@ -317,17 +317,28 @@ test('solo death uses an explicit visual death state before the final overlay', 
   const after = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence?.snapshot() ?? null);
   expect(after?.status).toBe('gameover');
   expect(Number(after?.hp ?? 1)).toBeLessThanOrEqual(0);
-  const postDeathAttackObservation = await page.evaluate(() => ({ attackAt: Number(window.__dungeonVeilRuntimeEvidence?.snapshot()?.playerLastAttackTime || 0), startedAt: performance.now() }));
+  const phoneAttackProof = testInfo.project.name === 'android-chromium';
+  const postDeathAttackObservation = await page.evaluate(phone => {
+    const raw = window.__dungeonVeilRuntimeEvidence?.snapshot()?.playerLastAttackTime;
+    return { attackAt: phone ? raw : Number(raw || 0), startedAt: performance.now() };
+  }, phoneAttackProof);
   await page.keyboard.press('Space');
-  const postDeathAttackAfterWindow = await page.evaluate(async ({ startedAt, windowMs }) => {
+  const postDeathAttackAfterWindow = await page.evaluate(async ({ startedAt, windowMs, phone }) => {
     while (performance.now() - startedAt < windowMs) await new Promise(resolve => requestAnimationFrame(resolve));
-    return { elapsedMs: performance.now() - startedAt, attackAt: Number(window.__dungeonVeilRuntimeEvidence?.snapshot()?.playerLastAttackTime || 0) };
-  }, { startedAt: postDeathAttackObservation.startedAt, windowMs: POST_DEATH_ATTACK_BLOCK_WINDOW_MS });
+    const raw = window.__dungeonVeilRuntimeEvidence?.snapshot()?.playerLastAttackTime;
+    return { elapsedMs: performance.now() - startedAt, attackAt: phone ? raw : Number(raw || 0) };
+  }, { startedAt: postDeathAttackObservation.startedAt, windowMs: POST_DEATH_ATTACK_BLOCK_WINDOW_MS, phone: phoneAttackProof });
   expect(postDeathAttackAfterWindow.elapsedMs, 'post-death input proof must observe the full 750 ms block window').toBeGreaterThanOrEqual(POST_DEATH_ATTACK_BLOCK_WINDOW_MS);
   expect(postDeathAttackAfterWindow.attackAt, 'player attacks must stay blocked after death').toBe(postDeathAttackObservation.attackAt);
+  if (phoneAttackProof) {
+    const attackAt = postDeathAttackObservation.attackAt;
+    const lethalAt = deathSequenceObservation.preEmitDeathBoundary?.transitionStartedAt;
+    expect(Number.isFinite(attackAt) && attackAt >= 0 && Number.isFinite(lethalAt) && lethalAt > 0 && attackAt <= lethalAt,
+      'Android phone attack marker must be an observed value from no later than the lethal transition').toBe(true);
+  }
   const deathSequence = await overlay.getAttribute('data-death-sequence');
   const rendererDeathState = await playerRenderer.getAttribute('data-player-death-state');
-  await writeFile(testInfo.outputPath(`player-death-solo-${testInfo.project.name}.trace.json`), JSON.stringify({ project: testInfo.project.name, before: { status: before?.status ?? null, hp: Number(before?.hp || 0) }, after: { status: after?.status ?? null, hp: Number(after?.hp ?? 1), playerLastAttackTime: postDeathAttackObservation.attackAt }, preMountedBoundary, preEmitDeathBoundary: deathSequenceObservation.preEmitDeathBoundary, synchronousDeathBoundary: deathSequenceObservation.synchronousDeathBoundary, visualCompletion: deathSequenceObservation.visualCompletion, deathSequence, deathSequenceStates: deathSequenceObservation.states, visualSettleDeadlineMs: deathSequenceObservation.elapsedMs, semanticDeathSequenceCommittedAt: deathSequenceObservation.settledCommittedAt, rendererDeathState, terminalRenderMode: await rendererHost.getAttribute('data-terminal-render-mode'), terminalRenderFrames: Number(await rendererHost.getAttribute('data-terminal-render-frames')), postDeathAttackObservedMs: postDeathAttackAfterWindow.elapsedMs, postDeathAttackBlocked: true }, null, 2));
+  await writeFile(testInfo.outputPath(`player-death-solo-${testInfo.project.name}.trace.json`), JSON.stringify({ project: testInfo.project.name, before: { status: before?.status ?? null, hp: Number(before?.hp || 0) }, after: { status: after?.status ?? null, hp: Number(after?.hp ?? 1), playerLastAttackTime: postDeathAttackObservation.attackAt }, preMountedBoundary, preEmitDeathBoundary: deathSequenceObservation.preEmitDeathBoundary, synchronousDeathBoundary: deathSequenceObservation.synchronousDeathBoundary, visualCompletion: deathSequenceObservation.visualCompletion, deathSequence, deathSequenceStates: deathSequenceObservation.states, visualSettleDeadlineMs: deathSequenceObservation.elapsedMs, semanticDeathSequenceCommittedAt: deathSequenceObservation.settledCommittedAt, rendererDeathState, terminalRenderMode: await rendererHost.getAttribute('data-terminal-render-mode'), terminalRenderFrames: Number(await rendererHost.getAttribute('data-terminal-render-frames')), postDeathAttackObservedMs: postDeathAttackAfterWindow.elapsedMs, postDeathAttackBlocked: true, ...(phoneAttackProof ? { postDeathAttackInput: { version: 1, key: 'Space', beforeAttackAt: postDeathAttackObservation.attackAt, afterAttackAt: postDeathAttackAfterWindow.attackAt } } : {}) }, null, 2));
   await page.screenshot({ path: testInfo.outputPath(`player-death-solo-${testInfo.project.name}.png`), fullPage: true });
   // WebKit's iPhone video encoder trails the already-rendered terminal DOM by more than the generic EOF hold.
   // Keep only that project alive longer after all assertions so the final card is actually encoded into the video.

@@ -6,6 +6,7 @@ on:
       - fix/mobile-telegraphs-room-21-50-balance
     paths:
       - '.github/workflows/complete-runtime-evidence-qa.yml'
+      - '.github/scripts/complete-runtime-tablet-cohorts.py'
       - 'artifacts/dungeon-rpg/**'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -13,6 +14,7 @@ on:
       - fix/mobile-telegraphs-room-21-50-balance
     paths:
       - '.github/workflows/complete-runtime-evidence-qa.yml'
+      - '.github/scripts/complete-runtime-tablet-cohorts.py'
       - 'artifacts/dungeon-rpg/**'
   workflow_dispatch:
 
@@ -26,9 +28,12 @@ concurrency:
 
 jobs:
   runtime-contracts:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.ref == 'fix/ci-android-tablet-runtime-cohorts' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '<!-- dungeon-veil-complete-runtime-tablet-cohorts-pilot:v1 -->'))
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      tablet-build: ${{ steps.tablet-build.outputs.fingerprint }}
+      tablet-build-attempt: ${{ steps.tablet-build.outputs.attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -46,6 +51,23 @@ jobs:
         run: pnpm run typecheck
       - name: Build GitHub Pages output
         run: BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg run build
+      - name: Pin shared Android tablet build
+        id: tablet-build
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          fingerprint="$(python3 .github/scripts/complete-runtime-tablet-cohorts.py build-digest)"
+          test -n "$fingerprint"
+          printf "fingerprint=%s\nattempt=%s\n" "$fingerprint" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Upload shared Android tablet build
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-tablet-build
+          path: artifacts/dungeon-rpg/dist/public
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
       - name: Audit all rooms and combat systems
         run: |
           pnpm --filter @workspace/dungeon-rpg audit:rooms
@@ -60,6 +82,7 @@ jobs:
 
   complete-browser-evidence:
     needs: runtime-contracts
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     # Complete Runtime is the final four-device release proof; do not let an
     # ubuntu-latest rollover change the Playwright 1.55 WebKit host ABI.
     runs-on: ubuntu-24.04
@@ -67,15 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - project: iphone-webkit
-            browser: webkit
-          - project: android-chromium
-            browser: chromium
-          - project: ipad-portrait-webkit
-            browser: webkit
-          - project: android-tablet-chromium
-            browser: chromium
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '[{"project":"iphone-webkit","browser":"webkit"},{"project":"android-chromium","browser":"chromium"},{"project":"ipad-portrait-webkit","browser":"webkit"},{"project":"android-tablet-chromium","browser":"chromium"}]' || '[{"project":"iphone-webkit","browser":"webkit"},{"project":"android-chromium","browser":"chromium"},{"project":"ipad-portrait-webkit","browser":"webkit"}]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -230,6 +245,238 @@ jobs:
       - name: Fail after evidence upload
         if: steps.runtime-tests.outcome == 'failure'
         run: exit 1
+
+  complete-runtime-tablet-shard:
+    needs: runtime-contracts
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cohort: [A, B]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@1.55.0 --lockfile=false
+      - run: .github/scripts/install-playwright-deps-bounded.sh chromium
+      - run: pnpm --dir artifacts/dungeon-rpg exec playwright install chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: complete-runtime-tablet-build
+          path: artifacts/dungeon-rpg/dist/public
+      - name: Run exact Android tablet runtime cohort
+        id: shard
+        continue-on-error: true
+        env:
+          DUNGEON_VEIL_URL: http://127.0.0.1:4173/DungeonVeil/
+          DUNGEON_VEIL_FULL_RUNTIME: '0'
+          BASE_PATH: /DungeonVeil/
+          EXPECTED_BUILD: ${{ needs.runtime-contracts.outputs.tablet-build }}
+          BUILDER_ATTEMPT: ${{ needs.runtime-contracts.outputs.tablet-build-attempt }}
+          TABLET_COHORT: ${{ matrix.cohort }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/runtime-tablet-step.log") 2>&1
+          BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > /tmp/dungeon-veil-complete-runtime-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$RUNNER_TEMP/served-runtime-index.html"
+          cmp "$RUNNER_TEMP/served-runtime-index.html" artifacts/dungeon-rpg/dist/public/index.html
+          python3 .github/scripts/complete-runtime-tablet-cohorts.py run "$TABLET_COHORT" "$RUNNER_TEMP/runtime-tablet-raw"
+      - name: Upload short-lived curated cohort originals
+        if: steps.shard.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-tablet-shard-${{ matrix.cohort }}
+          path: ${{ runner.temp }}/runtime-tablet-raw
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Upload early runtime cohort diagnostics after failure
+        if: always() && steps.shard.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-tablet-diagnostics-${{ matrix.cohort }}-${{ github.run_attempt }}
+          path: |
+            /tmp/dungeon-veil-complete-runtime-preview.log
+            ${{ runner.temp }}/runtime-tablet-step.log
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Upload bounded cohort diagnostics after failure
+        if: steps.shard.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-tablet-shard-${{ matrix.cohort }}
+          path: ${{ runner.temp }}/runtime-tablet-raw
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+      - name: Fail after cohort evidence upload
+        if: steps.shard.outcome == 'failure'
+        run: exit 1
+
+  complete-runtime-tablet-aggregate:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'complete-tablet-aggregate (inactive manual run)' || github.event.pull_request.draft == true && 'complete-tablet-aggregate (Draft policy pilot)' || 'complete-browser-evidence (android-tablet-chromium, chromium)' }}
+    needs: [runtime-contracts, complete-runtime-tablet-shard]
+    if: always() && !cancelled() && github.event_name != 'workflow_dispatch' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false || (github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.pull_request.head.ref == 'fix/ci-android-tablet-runtime-cohorts' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.body, '<!-- dungeon-veil-complete-runtime-tablet-cohorts-pilot:v1 -->')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify trusted runtime build gate
+        run: test '${{ needs.runtime-contracts.result }}' = success
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: complete-runtime-tablet-shard-*
+          path: ${{ runner.temp }}/runtime-tablet-shards
+      - name: Validate and join both Android tablet cohorts
+        id: runtime-tests
+        continue-on-error: true
+        env:
+          EXPECTED_BUILD: ${{ needs.runtime-contracts.outputs.tablet-build }}
+          BUILDER_ATTEMPT: ${{ needs.runtime-contracts.outputs.tablet-build-attempt }}
+          SHARD_RESULT: ${{ needs.complete-runtime-tablet-shard.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/complete-runtime-tablet-cohorts.py aggregate "$RUNNER_TEMP/runtime-tablet-shards"
+          test "$SHARD_RESULT" = success
+      - name: Upload compact runtime result manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-manifest-android-tablet-chromium
+          if-no-files-found: error
+          retention-days: 21
+          compression-level: 9
+          overwrite: true
+          path: artifacts/dungeon-rpg/test-results/complete-runtime-results.json
+      - name: Prepare compact review media
+        id: review-media
+        if: always()
+        run: node artifacts/dungeon-rpg/scripts/prepare-complete-runtime-review-media.mjs artifacts/dungeon-rpg/test-results artifacts/dungeon-rpg/review-media
+      - name: Upload review screenshots
+        if: always() && steps.review-media.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-review-screenshots-android-tablet-chromium
+          if-no-files-found: error
+          retention-days: 21
+          compression-level: 9
+          overwrite: true
+          path: |
+            artifacts/dungeon-rpg/review-media/screenshots/**
+            artifacts/dungeon-rpg/review-media/review-media-manifest.json
+      - name: Upload distinct compact review videos
+        if: always() && steps.review-media.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-review-videos-android-tablet-chromium
+          if-no-files-found: error
+          retention-days: 21
+          compression-level: 9
+          overwrite: true
+          path: |
+            artifacts/dungeon-rpg/review-media/videos/**
+            artifacts/dungeon-rpg/review-media/review-media-manifest.json
+      - name: Upload focused diagnostics only after failure or manual run
+        if: steps.runtime-tests.outcome == 'failure' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: complete-runtime-evidence-android-tablet-chromium
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 9
+          overwrite: true
+          path: |
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/error-context.md
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+            artifacts/dungeon-rpg/test-results/complete-runtime-results.json
+            artifacts/dungeon-rpg/test-results/runtime-tablet-*-preview.log
+      - name: Publish complete runtime failure to pull request
+        if: steps.runtime-tests.outcome == 'failure' && github.event_name == 'pull_request' && github.event.pull_request.draft == false
+        uses: actions/github-script@v7
+        env:
+          DEVICE_PROJECT: android-tablet-chromium
+        with:
+          script: |
+            const fs = require('fs');
+            const project = process.env.DEVICE_PROJECT;
+            const marker = `<!-- dungeon-veil-complete-runtime-${project} -->`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const manifestPath = 'artifacts/dungeon-rpg/test-results/complete-runtime-results.json';
+            const resultLines = [];
+            try {
+              const report = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+              const stats = report.stats || {};
+              resultLines.push(`Manifest: ${stats.expected ?? '?'} erwartet, ${stats.unexpected ?? '?'} unerwartet, ${stats.flaky ?? '?'} flaky, ${stats.skipped ?? '?'} übersprungen.`);
+              const failures = [];
+              const visit = (suites, prefix = '') => {
+                for (const suite of suites || []) {
+                  const nextPrefix = [prefix, suite.title].filter(Boolean).join(' / ');
+                  for (const spec of suite.specs || []) {
+                    for (const test of spec.tests || []) {
+                      if (test.status === 'expected' || test.status === 'skipped') continue;
+                      const lastResult = (test.results || []).at(-1);
+                      const detail = lastResult?.error?.message || lastResult?.status || test.status;
+                      failures.push(`${nextPrefix} / ${spec.title}: ${String(detail).split('\n')[0]}`);
+                    }
+                  }
+                  visit(suite.suites, nextPrefix);
+                }
+              };
+              visit(report.suites);
+              if (failures.length) resultLines.push('', 'Fehlgeschlagene Tests:', ...failures.slice(0, 8).map(item => `- ${item}`));
+              if ((report.errors || []).length) resultLines.push('', 'Reporter-Fehler:', ...report.errors.slice(0, 5).map(item => `- ${String(item.message || item).split('\n')[0]}`));
+            } catch (error) {
+              resultLines.push(`Manifest konnte nicht gelesen werden: ${error.message}`);
+            }
+            const body = [
+              marker,
+              `## Vollständige Laufzeitprüfung fehlgeschlagen: ${project}`,
+              '',
+              `Head: \`${context.payload.pull_request.head.sha}\``,
+              '',
+              ...resultLines,
+              '',
+              'Solo und Duo Räume 1–100, Registry-Kodex, Weltboss, schwarze Frames, Geisterschaden, Raumfreigabe, Recovery und kompakte mobile Review-Medien wurden geprüft.',
+              `Diagnose: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+            ].join('\n');
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const previous = comments.find(comment => comment.user?.type === 'Bot' && comment.body?.includes(marker));
+            if (previous) await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number, body });
+      - name: Fail after evidence upload
+        if: steps.runtime-tests.outcome == 'failure'
+        run: exit 1
+
 
   draft-room13-android-evidence:
     if: >-
