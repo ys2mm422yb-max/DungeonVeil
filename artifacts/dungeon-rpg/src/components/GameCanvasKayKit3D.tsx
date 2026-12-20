@@ -563,10 +563,11 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
           circleVisuals.set(effect.id, visual);
         }
         const progress = Math.max(0, Math.min(1, effect.lifeTime / effect.maxLifeTime));
-        const scale = Math.max(0.05, effect.maxRadius / TILE * progress);
+        const showFullHitRadius = effect.id.startsWith('telegraph-room10-range-');
+        const scale = Math.max(0.05, effect.maxRadius / TILE * (showFullHitRadius ? 1 : progress));
         visual.position.set(mapX(state, effect.x), 0.095, mapZ(state, effect.y));
         visual.scale.setScalar(scale);
-        visual.userData.ring.material.opacity = Math.max(0, 0.9 * (1 - progress));
+        visual.userData.ring.material.opacity = showFullHitRadius ? 0.76 : Math.max(0, 0.9 * (1 - progress));
         if (visual.userData.light) visual.userData.light.intensity = (effect.element === 'fire' ? 5 : 3.6) * (1 - progress);
       }
     };
