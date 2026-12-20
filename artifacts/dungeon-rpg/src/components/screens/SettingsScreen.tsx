@@ -8,6 +8,7 @@ import {
   type ContrastMode,
 } from '../../game/accessibilitySettings';
 import { loadJoystickMode, saveJoystickMode, type JoystickMode } from '../../game/controlSettings';
+import { getAudioPreferences, setAudioPreferences, type AudioPreferences } from '../../game/dungeonAudioLifecycle';
 import { clearSave } from '../../game/saveManager';
 import { ProfileStorageSettings } from '../ProfileStorageSettings';
 
@@ -21,7 +22,9 @@ export function SettingsScreen({ onBack, onSaveDeleted }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [joystickMode, setJoystickMode] = useState<JoystickMode>(loadJoystickMode);
   const [accessibility, setAccessibility] = useState<AccessibilitySettings>(loadAccessibilitySettings);
+  const [audio,setAudio]=useState(getAudioPreferences);
   const de = language === 'de';
+  const chooseAudio=(key:keyof AudioPreferences)=>setAudio(setAudioPreferences({...audio,[key]:!audio[key]}));
 
   const handleDelete = () => {
     clearSave();
@@ -70,6 +73,18 @@ export function SettingsScreen({ onBack, onSaveDeleted }: Props) {
             {optionButton(joystickMode === 'fixed', de ? 'Fest' : 'Fixed', de ? 'Immer gleiche Position' : 'Always same position', () => chooseJoystickMode('fixed'), 'joystick-mode-fixed')}
             {optionButton(joystickMode === 'floating', de ? 'Dynamisch' : 'Floating', de ? 'Folgt dem ersten Antippen' : 'Follows first touch', () => chooseJoystickMode('floating'), 'joystick-mode-floating')}
           </div>
+        </div>
+      </Section>
+
+      <Section title={de ? 'TON' : 'AUDIO'}>
+        <div className="grid grid-cols-2 gap-2">
+          {(['music','effects'] as const).map(key => (
+            <button type="button" key={key} data-testid={`audio-${key}`} aria-pressed={audio[key]}
+              onClick={() => chooseAudio(key)}
+              className="rounded-xl border border-white/15 bg-white/5 px-3 py-3 text-left text-xs text-white/85">
+              {key === 'music' ? (de ? 'Musik' : 'Music') : (de ? 'Effekte' : 'Effects')}: {audio[key] ? t.soundOn : t.soundOff}
+            </button>
+          ))}
         </div>
       </Section>
 
