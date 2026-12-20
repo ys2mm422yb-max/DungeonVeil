@@ -584,8 +584,9 @@ export function updateKayKitEnemyVisual(
   enemy: Enemy,
   delta: number,
   now = Date.now(),
+  worldDisplacement?: number,
 ) {
-  updateBaseKayKitEnemyVisual(visual, enemy, delta, now);
+  updateBaseKayKitEnemyVisual(visual, enemy, delta, now, worldDisplacement);
 
   if (enemy.enemyType !== 'boss' || roomFromEnemyId(enemy) !== 20 || enemy.isDead || enemy.state === 'dead') return;
 

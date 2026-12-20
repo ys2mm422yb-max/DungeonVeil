@@ -102,6 +102,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     let portraitPresentationFrames = 0;
 
     const enemyVisuals = new Map<string, KayKitEnemyVisual>();
+    const enemyLocomotionPrimed = new WeakSet<KayKitEnemyVisual>();
     const enemyFallbacks = new Map<string, any>();
     const enemySafetyShells = new Map<string, any>();
     const enemyLoading = new Set<string>();
@@ -344,6 +345,8 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         }
         const absentSince = enemyAbsentSince.get(id) ?? gameNow;
         enemyAbsentSince.set(id, absentSince);
+        const hiddenVisual = enemyVisuals.get(id);
+        if (hiddenVisual) enemyLocomotionPrimed.delete(hiddenVisual);
         setEnemyLayersVisible(id, false);
         if (gameNow - absentSince >= ENEMY_VISUAL_ABSENCE_GRACE_MS) disposeEnemyLayers(id);
       }
@@ -431,8 +434,9 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         const moveX = nextX - visual.root.position.x;
         const moveZ = nextZ - visual.root.position.z;
         visual.root.position.set(nextX, 0, nextZ);
+        const worldDisplacement = Math.hypot(moveX, moveZ);
         if (!enemy.isDead) {
-          const moving = Math.hypot(moveX, moveZ) > 0.0004;
+          const moving = worldDisplacement > 0.0004;
           const attackFacingX = mapX(state, state.player.x + state.player.width / 2) - nextX;
           const attackFacingZ = mapZ(state, state.player.y + state.player.height / 2) - nextZ;
           const targetAngle = enemy.state === 'attack' || !moving
@@ -441,7 +445,13 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
           const angleDelta = Math.atan2(Math.sin(targetAngle - visual.root.rotation.y), Math.cos(targetAngle - visual.root.rotation.y));
           visual.root.rotation.y += angleDelta * Math.min(1, delta * 12);
         }
-        updateKayKitEnemyVisual(visual, enemy, delta, gameNow);
+        // Initial placement and cached reappearance are not locomotion.
+        const hasContinuousPosition = enemyLocomotionPrimed.has(visual);
+        if (!hasContinuousPosition) {
+          visual.lastWorldMotionAt = undefined;
+          enemyLocomotionPrimed.add(visual);
+        }
+        updateKayKitEnemyVisual(visual, enemy, delta, gameNow, hasContinuousPosition ? worldDisplacement : 0);
       }
     };
 
