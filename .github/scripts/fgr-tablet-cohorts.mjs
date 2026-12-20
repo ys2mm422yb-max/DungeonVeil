@@ -15,6 +15,16 @@ const phone=project==='android-chromium';
 if(ipad){ const transfer='companion-free-movement-evidence'; assert(A.delete(transfer)); assert(!B.has(transfer)); B.add(transfer); }
 if(phone){ const transfer='autopilot-product-journeys'; assert(B.delete(transfer)); assert(!A.has(transfer)); A.add(transfer); }
 const skipTitle = 'Block 20 installed iPhone menu preserves portrait and touch through lifecycle';
+const soloAudioTitle = 'Solo loads audio only after interaction and plays confirmed dash and hits';
+const soloAudioFile = 'solo-equipment-resume.spec.mjs';
+function requiresSoloAudioCase(specSource){
+ // The new Ready catalog entry is bound to the exact tracked spec, not to the reports being joined.
+ const declarations = [...specSource.matchAll(/\btest\s*\(\s*(['"])([^'"\r\n]+)\1\s*,/g)]
+   .filter(match => match[2]===soloAudioTitle).length;
+ assert(declarations<=1);
+ return declarations===1;
+}
+
 const configuration = ['--config=playwright.regression.config.mjs','--project='+project,'--grep-invert',grepInvert];
 const target = '69c0a8b41a057274e227a766a7ec82c0c0d5e362';
 const fingerprint=b=>createHash('sha256').update(b).digest('hex');
@@ -85,13 +95,18 @@ function validateShard(j,a,g,expected){
  assert.equal(skips,g==='A'?(phone?2:1):0);
  assert.deepEqual([j.stats.expected,j.stats.skipped,j.stats.unexpected,j.stats.flaky],[rows.length-skips,skips,0,0]);
 }
-function join(cat,ar,br,a,ra,rb){
+function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const rows=enumerate(cat);
  // The Settings safe-area regression is a required Cohort A case on every profile.
  const settingsRows=rows.filter(x=>x.file==='block-20-main-menu.spec.mjs' && x.title==='Block 20 Settings header and back button clear the portrait top safe area');
  assert.equal(settingsRows.length,1);
  assert.equal(settingsRows[0].group,'A');
+ const audioRows=rows.filter(x=>x.file===soloAudioFile && x.title===soloAudioTitle);
+ assert.equal(audioRows.length,expectSoloAudio?1:0);
+ if(expectSoloAudio) assert.equal(audioRows[0].group,'B');
  const expectedCounts=phone?[46,31]:ipad?[35,41]:[43,34];
+ if(expectSoloAudio) expectedCounts[1]++;
+
  assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
  assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],expectedCounts);
  for(const [receipt,group] of [[ra,'A'],[rb,'B']]) assert.deepEqual(receipt,{...a,group});
@@ -108,7 +123,7 @@ function publish(target,report){
  try{ const temp=path.join(dir,'report.json');fs.writeFileSync(temp,JSON.stringify(report),{flag:'wx'});fs.linkSync(temp,target);}
  finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
-export {A,B,configuration,enumerate,join};
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
  if(mode==='args') {
@@ -122,6 +137,9 @@ if(process.argv[1]===new URL(import.meta.url).pathname){
   const cat=fs.readFileSync(catalog);assert.equal(ra.catalogSha256,fingerprint(cat));assert(!Object.hasOwn(rb,'catalogSha256'));delete ra.catalogSha256;
   assert.equal(ra.reportSha256,fingerprint(ar));assert.equal(rb.reportSha256,fingerprint(br));
   delete ra.reportSha256;delete rb.reportSha256;
-  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),authority(build),ra,rb));
+  const a=authority(build);
+  const expectSoloAudio=requiresSoloAudioCase(git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`));
+  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio}));
  }else throw new Error('usage: args ALL|A|B; receipt A|B BUILD_SHA256 REPORT [CATALOG]; join CATALOG A B RECEIPT_A RECEIPT_B BUILD_SHA256 NEW_REPORT');
 }
+
