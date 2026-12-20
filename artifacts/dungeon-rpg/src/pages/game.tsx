@@ -731,12 +731,19 @@ export default function Game() {
   }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
+  // Chapter 1's first portal is visible from the center, but its direct path
+  // is blocked. Show the detour only before reaching the open right lane.
+  const portalRouteHint = !duoContext && !startingRun && !roomPreparing
+    && gameState?.status === 'playing' && gameState.chapter === 1 && gameState.floor === 1
+    && gameState.roomClearReady && gameState.player.x < 560 && gameState.player.y >= 425
+    ? (language === 'de' ? 'Nimm den rechten Weg zum Portal.' : 'Take the right-hand path to the portal.')
+    : undefined;
   const tutorialSuspended = (uiState === 'game' && gameState?.status === 'paused')
     || (uiState === 'settings' && settingsReturnRef.current === 'game');
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
-      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} canAutosaveRun={canAutosaveRun} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} />
+      <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} canAutosaveRun={canAutosaveRun} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} portalRouteHint={portalRouteHint} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
         context={duoContext}
@@ -779,7 +786,7 @@ export default function Game() {
         {gameState.status === 'levelup' && <LevelUpScreen choices={gameState.upgradeChoices} runSkills={gameState.runSkills} onSelect={handleLevelUpSelect} />}
         {gameState.status === 'paused' && <GamePausePanel gameState={gameState} language={language as Language} paused={t.paused} resume={t.resume} settings={t.settings} classNameText={t.className.archer} onResume={handleResume} onSettings={() => goSettings('game')} onMainMenu={handleMainMenu} onLanguage={setLanguage} onRestartRoom={handleRestartRoom} />}
         {(gameState.status === 'playing' || gameState.status === 'paused') && <>
-          <HUD gameState={gameState} onPause={handlePause} />
+          <HUD gameState={gameState} onPause={handlePause} portalRouteHint={portalRouteHint} />
           <VirtualJoystick onMove={handleJoystickMove} />
           <ActionButtons gameState={gameState} onDodge={handleDodge} />
         </>}

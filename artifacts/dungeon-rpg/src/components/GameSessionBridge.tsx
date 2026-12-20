@@ -65,12 +65,13 @@ function clearPostCombatHazards(engine: GameEngine): void {
 }
 
 export function GameSessionBridge({
-  getEngine, active, canAutosaveRun, tutorialSuspended = false, tutorialResumeProtectionRef,
+  getEngine, active, canAutosaveRun, tutorialSuspended = false, tutorialResumeProtectionRef, portalRouteHint,
 }: {
   getEngine: () => GameEngine | null;
   active: boolean;
   canAutosaveRun?: () => boolean;
   tutorialSuspended?: boolean;
+  portalRouteHint?: string;
   tutorialResumeProtectionRef?: Ref<(engine: GameEngine) => void>;
 }) {
   const { language } = useLanguage();
@@ -359,7 +360,7 @@ export function GameSessionBridge({
       <CoopBossLootOverlay active={active} language={language} getEngine={() => getEngineRef.current()} />
     </>}
     {(active || tutorialSuspended) && (
-      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} resumeProtectionRef={tutorialResumeProtectionRef} />
+      <TutorialOverlay getEngine={() => getEngineRef.current()} language={language} suspended={tutorialSuspended} resumeProtectionRef={tutorialResumeProtectionRef} portalRouteHint={portalRouteHint} />
     )}
   </>;
 }
