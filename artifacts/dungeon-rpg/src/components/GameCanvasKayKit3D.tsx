@@ -28,6 +28,18 @@ const PERFORMANCE_KEY = 'dungeon-veil-performance';
 const LOW_GPU_KEY = 'dungeon-veil-low-gpu';
 const ENEMY_VISUAL_ABSENCE_GRACE_MS = 5000;
 const TERMINAL_DEATH_POSE_SECONDS = 0.72;
+const BONE_ARCHER_SHOT_PREFIX = 'shot-bone-lane-';
+const BONE_ARCHER_LAUNCH_CUE_MS = 120;
+
+function isBoneArcherLaunchCueActive(status: GameState['status'], id: string, gameNow: number, impacted: boolean) {
+  if (status !== 'playing' || impacted || !id.startsWith(BONE_ARCHER_SHOT_PREFIX)) return false;
+  const start = BONE_ARCHER_SHOT_PREFIX.length;
+  const separator = id.indexOf('-', start);
+  if (separator <= start || separator === id.length - 1) return false;
+  const born = Number(id.slice(start, separator));
+  const age = gameNow - born;
+  return Number.isFinite(age) && age >= 0 && age < BONE_ARCHER_LAUNCH_CUE_MS;
+}
 
 export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { gameState: GameState; onInitialGraphicsFailure?: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -493,7 +505,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       }
     };
 
-    const syncArrows = (state: GameState, wallNow: number) => {
+    const syncArrows = (state: GameState, wallNow: number, gameNow: number) => {
       const projectileEffects = state.effects.filter(effect => effect.type === 'beam' && (effect.id.startsWith('shot-') || effect.id.startsWith('pierce-') || effect.id.startsWith('rico-')));
       const mageShots = projectileEffects.filter(effect => effect.id.startsWith('shot-mage-'));
       const normalShots = projectileEffects.filter(effect => !effect.id.startsWith('shot-mage-'));
@@ -534,6 +546,32 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         const travel = shot.maxRadius / TILE;
         arrow.position.set(mapX(state, shot.x) + Math.cos(angle) * travel * progress, 0.88, mapZ(state, shot.y) + Math.sin(angle) * travel * progress);
         arrow.rotation.set(Math.PI / 2, -angle - Math.PI / 2, 0);
+        if (shot.id.startsWith(BONE_ARCHER_SHOT_PREFIX)) {
+          const cueActive = isBoneArcherLaunchCueActive(state.status, shot.id, gameNow,
+            state.damageNumbers.some(number => number.id === `hit-${shot.id}`));
+          let cue = arrow.userData.boneArcherLaunchCue;
+          if (cueActive) {
+            if (!cue) {
+              cue = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), new THREE.MeshBasicMaterial({
+                color: 0xffdf9a, depthTest: true, depthWrite: false, toneMapped: false,
+              }));
+              cue.name = 'DungeonVeilBoneArcherLaunchCue';
+              cue.userData.shotId = shot.id;
+              cue.renderOrder = 10;
+              arrow.add(cue);
+              arrow.userData.boneArcherLaunchCue = cue;
+            }
+            // Offset the visual beside the caster so the flash doesn't overlap damage text.
+            // The locked lane and projectile keep the exact original origin and transform.
+            const shoulderOffset = 0.54;
+            cue.position.set(mapX(state, shot.x) - Math.sin(angle) * shoulderOffset, 2.10,
+              mapZ(state, shot.y) + Math.cos(angle) * shoulderOffset);
+            arrow.worldToLocal(cue.position);
+            cue.quaternion.copy(arrow.quaternion).invert();
+            cue.scale.set(0.74, 1.20, 0.74).multiplyScalar(1.16).divideScalar(arrow.scale.x);
+          }
+          if (cue) cue.visible = cueActive;
+        }
         (arrow.userData.lineMaterials as any[] | undefined)?.forEach(material => {
           material.color?.set?.(shot.color);
           material.opacity = Math.max(0.3, 0.96 * (1 - progress * 0.32));
@@ -1071,6 +1109,10 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       const playerZ = mapZ(state, state.player.y);
       playerRig.root.position.set(playerX, 0, playerZ);
       playerRig.update(TERMINAL_DEATH_POSE_SECONDS);
+      for (const arrow of arrowVisuals.values()) {
+        const cue = arrow.userData.boneArcherLaunchCue;
+        if (cue) cue.visible = false;
+      }
       renderer.render(scene, camera);
       terminalFrameRendered = true;
       setRunPortraitPresentationPending(renderer.domElement as HTMLCanvasElement, false);
@@ -1125,7 +1167,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       if (!gameover) {
         if (playerLight) playerLight.position.set(playerX, 4.2, playerZ + 1.2);
         syncEnemies(state, delta, gameNow);
-        syncArrows(state, wallNow);
+        syncArrows(state, wallNow, gameNow);
         syncCircleEffects(state);
         syncBoneArcherLanes(state);
         syncParticles(state);
