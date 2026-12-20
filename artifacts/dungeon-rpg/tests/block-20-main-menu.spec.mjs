@@ -604,3 +604,38 @@ test('Block 20 upper-menu comparison is reversible and isolated to tall installe
   expect(await geometry()).toEqual(before);
   expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
 });
+
+test('Block 20 Settings header and back button clear the portrait top safe area', async ({ page, browserName }, testInfo) => {
+  const simulatedInset = browserName === 'webkit' && page.viewportSize().width < 600 ? 47 : 0;
+  if (simulatedInset) await page.setViewportSize({ width: 390, height: 797 });
+  const appOrigin = new URL(APP_URL).origin;
+  // Browser emulation has no hardware inset. Substitute just the CSS env value
+  // on the app's own sheets and test the rendered controls, not iOS compositing.
+  const emulateTopInset = async route => {
+    const response = await route.fetch();
+    const sheet = await response.text();
+    await route.fulfill({ response, body: sheet.replace(/env\(safe-area-inset-top(?:,\s*0px)?\)/g, `${simulatedInset}px`) });
+  };
+  if (simulatedInset) await page.route(url => url.origin === appOrigin && url.pathname.endsWith('.css'), emulateTopInset);
+  const runtimeIssues = attachRuntimeMonitor(page);
+  await seedBlock20State(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await gotoMenu(page);
+  const oldViewport = await page.locator('#root').boundingBox();
+  await page.getByTestId('main-menu-settings-button').tap();
+  await page.getByTestId('main-menu-options-panel').getByRole('button', { name: 'Einstellungen' }).tap();
+  const heading = page.getByRole('heading', { name: 'Einstellungen' });
+  const back = page.getByRole('button', { name: 'Zurück', exact: true });
+  await expect(heading).toBeVisible();
+  expect((await back.boundingBox()).y).toBe(Math.max(24, simulatedInset + 12));
+  expect((await heading.boundingBox()).y).toBeGreaterThanOrEqual(simulatedInset + 12);
+  await expect(page.getByTestId('contrast-mode-standard')).toBeInViewport();
+  const lowerSetting = page.getByTestId('joystick-mode-floating');
+  await lowerSetting.scrollIntoViewIfNeeded();
+  await expect(lowerSetting).toBeInViewport();
+  await capture(page, 'settings-safe-top', testInfo.project.name);
+  await back.tap();
+  await expect(heading).toHaveCount(0);
+  expect(await page.locator('#root').boundingBox()).toEqual(oldViewport);
+  expect(runtimeIssues, runtimeIssues.join('\n')).toEqual([]);
+});

@@ -87,15 +87,20 @@ function validateShard(j,a,g,expected){
 }
 function join(cat,ar,br,a,ra,rb){
  const rows=enumerate(cat);
- assert.equal(rows.length,ipad?75:76);
- assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],phone?[45,31]:ipad?[34,41]:[42,34]);
+ // The Settings safe-area regression is a required Cohort A case on every profile.
+ const settingsRows=rows.filter(x=>x.file==='block-20-main-menu.spec.mjs' && x.title==='Block 20 Settings header and back button clear the portrait top safe area');
+ assert.equal(settingsRows.length,1);
+ assert.equal(settingsRows[0].group,'A');
+ const expectedCounts=phone?[46,31]:ipad?[35,41]:[43,34];
+ assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
+ assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],expectedCounts);
  for(const [receipt,group] of [[ra,'A'],[rb,'B']]) assert.deepEqual(receipt,{...a,group});
  validateShard(ar,a,'A',rows);validateShard(br,a,'B',rows);
  const reports=[ar,br];
  const start=Math.min(...reports.map(j=>Date.parse(j.stats.startTime)));
  const end=Math.max(...reports.map(j=>Date.parse(j.stats.startTime)+j.stats.duration));
  assert(Number.isFinite(start)&&Number.isFinite(end)&&end>start);
- return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:ipad||phone?74:75,skipped:phone?2:1}};
+ return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:rows.length-(phone?2:1),skipped:phone?2:1}};
 }
 function publish(target,report){
  // A complete file appears atomically, and an existing canonical result cannot be replaced accidentally.
