@@ -451,16 +451,29 @@ jobs:
               -c:v libvpx-vp9 -crf 32 -b:v 0 -deadline good -cpu-used 2 -row-mt 1 -an "$compacted"
             after_duration="$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$compacted")"
             after_dimensions="$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height -of csv=s=x:p=0 "$compacted")"
+            duration_guard=0
             node -e '
               const before = Number(process.argv[1]);
               const after = Number(process.argv[2]);
-              if (!Number.isFinite(before) || !Number.isFinite(after) || Math.abs(before - after) > 0.1) {
-                throw new Error(`temporal evidence duration drifted: ${before} -> ${after}`);
+              if (!Number.isFinite(before) || before <= 0 || !Number.isFinite(after) || after <= 0) {
+                throw new Error(`invalid temporal evidence duration: ${before} -> ${after}`);
               }
-              if (process.argv[3] !== process.argv[4]) {
+              if (!/^[1-9]\d*x[1-9]\d*$/.test(process.argv[3]) || process.argv[3] !== process.argv[4]) {
                 throw new Error(`temporal evidence dimensions drifted: ${process.argv[3]} -> ${process.argv[4]}`);
               }
-            ' "$before_duration" "$after_duration" "$before_dimensions" "$after_dimensions"
+              if (Math.abs(before - after) > 0.1) {
+                console.warn(`Keeping original temporal evidence; transcode duration drifted: ${before} -> ${after}`);
+                process.exitCode = 42;
+              }
+            ' "$before_duration" "$after_duration" "$before_dimensions" "$after_dimensions" || duration_guard=$?
+            if (( duration_guard == 42 )); then
+              rm -f "$compacted"
+              total_before=$((total_before + before_size))
+              total_after=$((total_after + before_size))
+              continue
+            elif (( duration_guard != 0 )); then
+              exit "$duration_guard"
+            fi
             after_size="$(stat -c '%s' "$compacted")"
             total_before=$((total_before + before_size))
             if (( after_size < before_size )); then
