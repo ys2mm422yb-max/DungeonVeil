@@ -49,6 +49,7 @@ export type KayKitEnemyVisual = {
   hit?: any;
   death: any;
   lastState: string;
+  lastWorldMotionAt?: number;
   lastAttackTime: number;
   lastHitTime: number;
   attackRemaining: number;
@@ -647,13 +648,20 @@ function setMeshTint(root: any, color: number | null, intensity: number) {
   });
 }
 
-function returnToLocomotion(visual: KayKitEnemyVisual, enemy: Enemy) {
-  const next = enemy.state === 'chase' ? visual.move : visual.idle;
-  transition(visual, next, 0.08);
-  visual.lastState = enemy.state === 'chase' ? 'chase' : 'idle';
+function returnToLocomotion(visual: KayKitEnemyVisual, state: 'chase' | 'idle') {
+  transition(visual, state === 'chase' ? visual.move : visual.idle, 0.08);
+  visual.lastState = state;
 }
 
-export function updateKayKitEnemyVisual(visual: KayKitEnemyVisual, enemy: Enemy, delta: number, now = Date.now()) {
+export function updateKayKitEnemyVisual(visual: KayKitEnemyVisual, enemy: Enemy, delta: number, now = Date.now(), worldDisplacement?: number) {
+  let walking = enemy.state === 'chase';
+  if (worldDisplacement !== undefined) {
+    // Bridge the gaps between game-state snapshots, not a sustained stop.
+    if (!walking) visual.lastWorldMotionAt = undefined;
+    else if (worldDisplacement > 0.0004) visual.lastWorldMotionAt = now;
+    walking = walking && visual.lastWorldMotionAt !== undefined && now - visual.lastWorldMotionAt <= 180;
+  }
+  const locomotion = walking ? 'chase' : 'idle';
   const burning = Boolean(enemy.burnUntil && now < enemy.burnUntil);
   const frozen = Boolean(enemy.frostUntil && now < enemy.frostUntil);
 
@@ -812,18 +820,17 @@ export function updateKayKitEnemyVisual(visual: KayKitEnemyVisual, enemy: Enemy,
 
   if ((visual.releaseRemaining ?? 0) > 0) {
     visual.releaseRemaining = Math.max(0, (visual.releaseRemaining ?? 0) - delta);
-    if (visual.releaseRemaining === 0) returnToLocomotion(visual, enemy);
+    if (visual.releaseRemaining === 0) returnToLocomotion(visual, locomotion);
   } else if (visual.attackRemaining > 0) {
     visual.attackRemaining = Math.max(0, visual.attackRemaining - delta);
-    if (visual.attackRemaining === 0 && !visual.awaitingRelease) returnToLocomotion(visual, enemy);
+    if (visual.attackRemaining === 0 && !visual.awaitingRelease) returnToLocomotion(visual, locomotion);
   } else if ((visual.hitRemaining ?? 0) > 0) {
     visual.hitRemaining = Math.max(0, (visual.hitRemaining ?? 0) - delta);
-    if (visual.hitRemaining === 0) returnToLocomotion(visual, enemy);
+    if (visual.hitRemaining === 0) returnToLocomotion(visual, locomotion);
   } else if (!visual.awaitingRelease) {
-    const desiredState = enemy.state === 'chase' ? 'chase' : 'idle';
-    if (desiredState !== visual.lastState) {
-      transition(visual, desiredState === 'chase' ? visual.move : visual.idle, 0.1);
-      visual.lastState = desiredState;
+    if (locomotion !== visual.lastState) {
+      transition(visual, locomotion === 'chase' ? visual.move : visual.idle, 0.1);
+      visual.lastState = locomotion;
     }
   }
 
