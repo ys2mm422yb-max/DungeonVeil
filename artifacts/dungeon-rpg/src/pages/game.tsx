@@ -22,6 +22,7 @@ import { LevelUpScreen } from '../components/screens/LevelUpScreen';
 import { LanguageSelectScreen } from '../components/screens/LanguageSelectScreen';
 import { MainMenuScreen } from '../components/screens/MainMenuScreen';
 import { RunNamePromptScreen } from '../components/screens/RunNamePromptScreen';
+import { useDungeonRunAudio } from '../game/dungeonAudioLifecycle';
 import { SettingsScreen } from '../components/screens/SettingsScreen';
 import { CreditsScreen } from '../components/screens/CreditsScreen';
 import { VeilChamberScreen } from '../components/screens/VeilChamberScreen';
@@ -243,6 +244,7 @@ export default function Game() {
   const [saveData, setSaveData] = useState<SaveData | null>(null);
   const [uiState, setUiState] = useState<UiState>(() => !hasChosen ? 'lang_select' : 'main_menu');
   const [runContext, setRunContext] = useState<RunContext>(() => createSoloRunContext());
+  const runAudioCue = useDungeonRunAudio(uiState === 'game' && !isDuoRun(runContext) && (gameState?.status === 'playing' || gameState?.status === 'levelup'));
   const runContextRef = useRef(runContext);
   runContextRef.current = runContext;
   const isSoloPortraitPending = useCallback(
@@ -301,6 +303,7 @@ export default function Game() {
     let cancelled = false;
     engineRef.current = engine;
     originalSaveNowRef.current = engine.saveNow.bind(engine);
+    engine.onAudioCue = cue => { if (!isDuoRun(runContextRef.current)) runAudioCue.current(cue); };
     engine.onLethalTransition = transitionStartedAt => {
       window.dispatchEvent(new CustomEvent(PLAYER_DEATH_EVENT, {
         detail: { dead: true, transitionStartedAt },
@@ -385,6 +388,7 @@ export default function Game() {
     animationId = requestAnimationFrame(loop);
     return () => {
       cancelled = true;
+      engine.onAudioCue = undefined;
       cancelAnimationFrame(animationId);
     };
   }, [enterSoloWaitingForPaint, hasChosen, isSoloPortraitPending, resetMovement, setSoloPersistence]);

@@ -89,6 +89,8 @@ export class GameEngine {
 
   input = { joyX: 0, joyY: 0, attack: false, skill: false, dodge: false, interact: false };
   onStateChange: (state: RunGameState) => void = () => {};
+  onAudioCue?: (cue: 'hit' | 'dash' | 'portal') => void;
+  private cueAudio(cue: 'hit' | 'dash' | 'portal') { try { this.onAudioCue?.(cue); } catch {} }
   onLethalTransition: (transitionStartedAt: number) => void = () => {};
 
   constructor() {
@@ -317,7 +319,9 @@ export class GameEngine {
       this.moveEntity(p, dx * def.dashDistance * dashScale, dy * def.dashDistance * dashScale);
       const endX = p.x + 16;
       const endY = p.y + 16;
-      const dashDistance = Math.max(24, Math.hypot(endX - startX, endY - startY));
+      const actualDistance = Math.hypot(endX - startX, endY - startY);
+      const dashDistance = Math.max(24, actualDistance);
+      if (actualDistance > 0) this.cueAudio('dash');
       this.state.effects.push({
         id: `dash-${time}`, x: startX, y: startY, radius: 0, maxRadius: dashDistance,
         color: speedRank >= 2 ? '#c7f4ff' : '#efb44f', lifeTime: 0, maxLifeTime: 180, type: 'dash',
@@ -458,6 +462,7 @@ export class GameEngine {
 
   private damageEnemy(enemy: Enemy, damage: number, time: number, fromX: number, fromY: number, element: VisualEffect['element'], scale = 1) {
     enemy.hp -= damage;
+    if (damage > 0) this.cueAudio('hit');
     enemy.flashUntil = time + 80;
     enemy.lastHitTime = time;
     enemy.hitFromX = fromX;
@@ -807,6 +812,7 @@ export class GameEngine {
     this.spawnRoom();
     this.state.status = 'levelup';
     this.saveNow(completedChapter ? 'chapter-complete' : 'room-complete');
+    this.cueAudio('portal');
     this.emit();
   }
 
