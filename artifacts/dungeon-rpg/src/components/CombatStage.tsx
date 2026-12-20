@@ -16,6 +16,7 @@ type ViewportBox = { width: number; height: number; left: number; top: number };
 type Props = {
   gameState: GameState;
   remotePlayer?: CoopPlayerPresence | null;
+  onInitialGraphicsFailure?: () => void;
 };
 
 function readViewport(): ViewportBox {
@@ -44,7 +45,8 @@ function roomTitleFor(floor: number, language: string): string {
 
 const TerminalStableGameCanvas = React.memo(
   GameCanvas,
-  (previous, next) => previous.gameState === next.gameState,
+  (previous, next) => previous.gameState === next.gameState
+    && previous.onInitialGraphicsFailure === next.onInitialGraphicsFailure,
 );
 
 // The terminal overlay owns the first 1.1 seconds after the authoritative death event.
@@ -52,7 +54,7 @@ const TerminalStableGameCanvas = React.memo(
 // commit the lightweight overlay without contending with the renderer/companion subtree.
 const DEATH_OVERLAY_PRIORITY_WINDOW_MS = 1_200;
 
-export function CombatStage({ gameState, remotePlayer = null }: Props) {
+export function CombatStage({ gameState, remotePlayer = null, onInitialGraphicsFailure }: Props) {
   const previousHpRef = useRef(gameState.player.hp);
   const previousFloorRef = useRef(gameState.floor);
   const lastDamageIdRef = useRef('');
@@ -247,7 +249,7 @@ export function CombatStage({ gameState, remotePlayer = null }: Props) {
     >
       {runCompanion && !terminalSoloDeath && <CompanionRuntimeBridge gameState={gameState} role={runCompanion.id} level={runCompanion.level} mode={runMode} />}
       <div className={`absolute inset-0 ${shakeClass}`}>
-        <TerminalStableGameCanvas gameState={rendererGameState} />
+        <TerminalStableGameCanvas gameState={rendererGameState} onInitialGraphicsFailure={onInitialGraphicsFailure} />
         {remotePlayer && <CoopTeammateScene3D gameState={gameState} remotePlayer={remotePlayer} />}
         {((runCompanion && !terminalSoloDeath) || remotePlayer) && <CompanionScene3D gameState={gameState} localCompanion={runCompanion && !terminalSoloDeath ? { role: runCompanion.id, level: runCompanion.level } : null} remotePlayer={remotePlayer} />}
         {remotePlayer && <CoopProjectileRealtimeBridge gameState={gameState} remotePlayer={remotePlayer} />}

@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
 
@@ -379,4 +379,110 @@ test('abandoned Solo entry recovery cannot overwrite HP on Continue', async ({ p
 
 test('Solo Pause stays actionable after a renderer recovery deadline', async ({ page, context }, testInfo) => {
   await verifyAbandonedSoloSave({ page, context }, testInfo, true);
+});
+
+test.describe('initial Solo graphics allocation', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('Solo renderer allocation failure preserves the pending room gift through lifecycle and retry', async ({ page, context }, testInfo) => {
+    test.skip(testInfo.project.name !== 'android-chromium', 'Deterministic initial WebGL allocation failure and save lifecycle injection are covered on Android Chromium.');
+    test.setTimeout(240_000);
+    const origin = new URL(APP_URL).origin;
+    await context.route('**/*', route => new URL(route.request().url()).origin === origin
+      ? route.fallback() : route.abort('blockedbyclient'));
+    const fixture = JSON.parse(await readFile(new URL('./fixtures/solo-equipment/pending-gift.json', import.meta.url), 'utf8'));
+    const expectedRaw = JSON.stringify(fixture.save);
+    expect(fixture.save.saveReason).toBe('room-complete');
+
+    await page.addInitScript(({ save, meta }) => {
+      const saveKey = 'dungeon-veil-save';
+      localStorage.setItem('dungeon-veil-language', 'de');
+      localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
+      localStorage.setItem('dungeon-veil-meta', JSON.stringify(meta));
+      localStorage.setItem(saveKey, JSON.stringify(save));
+      const snapshot = () => ({
+        active: sessionStorage.getItem('dungeon-veil-active-run-session'),
+        raw: localStorage.getItem(saveKey),
+      });
+      let preFailureTriggered = false;
+      let failureDispatched = false;
+      const proof = window.soloInitialGraphicsSaveProof = {
+        allowWebgl: false,
+        lifecycle: [],
+        saveEvents: [],
+        readyEvents: [],
+        triggerLifecycle(phase) {
+          window.dispatchEvent(new Event('pagehide'));
+          Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+          try { document.dispatchEvent(new Event('visibilitychange')); }
+          finally { delete document.hidden; }
+          proof.lifecycle.push({ phase, ...snapshot() });
+        },
+        snapshot,
+      };
+      window.addEventListener('dungeon-veil-save-changed', () => proof.saveEvents.push(snapshot()));
+      window.addEventListener('dungeon-veil-room-ready', event => proof.readyEvents.push(event.detail));
+      window.addEventListener('dungeon-veil-solo-entry-graphics-unavailable', () => {
+        failureDispatched = true;
+        proof.triggerLifecycle('during-failure-before-cleanup');
+      });
+
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+        if (!/^(experimental-)?webgl2?$/.test(type) || proof.allowWebgl) return getContext.call(this, type, ...args);
+        // A detached renderer canvas can request more than one context type. Trigger
+        // once, only while the real Solo entry is active, before returning null.
+        if (!preFailureTriggered && !failureDispatched && document.querySelector('[data-testid="run-three-host"]')
+          && snapshot().active === '1') {
+          preFailureTriggered = true;
+          proof.triggerLifecycle('during-allocation-before-failure');
+        }
+        return null;
+      };
+    }, fixture);
+
+    await page.goto(APP_URL, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('app-boot-loading-screen')).toBeHidden({ timeout: 60_000 });
+    const continueRun = page.getByRole('button', { name: /^Fortsetzen/i }).first();
+    await continueRun.tap();
+    await expect.poll(() => page.evaluate(() => window.soloInitialGraphicsSaveProof.lifecycle[0]?.phase),
+      { timeout: 40_000 }).toBe('during-allocation-before-failure');
+    const firstLifecycle = await page.evaluate(() => window.soloInitialGraphicsSaveProof.lifecycle[0]);
+    expect(firstLifecycle.active).toBe('1');
+    expect(firstLifecycle.raw === expectedRaw, 'lifecycle during initial allocation must not rewrite the checkpoint').toBe(true);
+
+    const fallback = page.getByRole('heading', { name: '3D-Grafik konnte nicht starten' });
+    const returnToMenu = page.getByRole('button', { name: 'ZUM HAUPTMENÜ', exact: true });
+    await expect(fallback).toBeVisible({ timeout: 40_000 });
+    await expect(returnToMenu).toBeFocused();
+    await expect(page.getByTestId('run-hud')).toBeHidden();
+    await page.evaluate(() => window.soloInitialGraphicsSaveProof.triggerLifecycle('on-failure-screen'));
+    await returnToMenu.tap();
+    await expect(continueRun).toBeVisible();
+    const after = await page.evaluate(() => {
+      const proof = window.soloInitialGraphicsSaveProof;
+      return { ...proof.snapshot(), lifecycle: proof.lifecycle, saveEvents: proof.saveEvents, readyEvents: proof.readyEvents };
+    });
+    const lifecycleReceipt = after.lifecycle.map(({ phase, active, raw }) => ({ phase, active, unchanged: raw === expectedRaw }));
+    await testInfo.attach('solo-startup-webgl-checkpoint', { body: JSON.stringify({
+      lifecycle: lifecycleReceipt, saveEvents: after.saveEvents.length, readyEvents: after.readyEvents.length,
+      afterReturnUnchanged: after.raw === expectedRaw,
+    }, null, 2), contentType: 'application/json' });
+    expect(lifecycleReceipt).toEqual([
+      { phase: 'during-allocation-before-failure', active: '1', unchanged: true },
+      { phase: 'during-failure-before-cleanup', active: null, unchanged: true },
+      { phase: 'on-failure-screen', active: null, unchanged: true },
+    ]);
+    expect(after.active).toBeNull();
+    expect(after.raw === expectedRaw, 'return to menu must not rewrite the checkpoint').toBe(true);
+    expect(after.saveEvents).toHaveLength(0);
+    expect(after.readyEvents).toHaveLength(0);
+
+    await page.evaluate(() => { window.soloInitialGraphicsSaveProof.allowWebgl = true; });
+    await continueRun.tap();
+    await expect(page.getByTestId('run-three-host')).toHaveAttribute('data-room-paint-ready-key',
+      /^1:11:[0-9]+x[0-9]+$/, { timeout: 60_000 });
+    await expect(page.locator('[data-testid^="gift-choice-"]').first()).toBeVisible();
+    await expect(fallback).toBeHidden();
+  });
 });

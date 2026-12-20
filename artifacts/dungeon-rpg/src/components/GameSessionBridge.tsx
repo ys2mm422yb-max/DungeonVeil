@@ -65,10 +65,11 @@ function clearPostCombatHazards(engine: GameEngine): void {
 }
 
 export function GameSessionBridge({
-  getEngine, active, tutorialSuspended = false, tutorialResumeProtectionRef,
+  getEngine, active, canAutosaveRun, tutorialSuspended = false, tutorialResumeProtectionRef,
 }: {
   getEngine: () => GameEngine | null;
   active: boolean;
+  canAutosaveRun?: () => boolean;
   tutorialSuspended?: boolean;
   tutorialResumeProtectionRef?: Ref<(engine: GameEngine) => void>;
 }) {
@@ -131,6 +132,7 @@ export function GameSessionBridge({
   useEffect(() => {
     if (!active) return;
     const save = () => {
+      if (canAutosaveRun && !canAutosaveRun()) return;
       const engine = getEngineRef.current();
       if (engine && engine.state.player.playerName !== 'Hero') {
         saveEngineSession(engine);
@@ -146,7 +148,7 @@ export function GameSessionBridge({
       window.removeEventListener('pagehide', save);
       document.removeEventListener('visibilitychange', hide);
     };
-  }, [active]);
+  }, [active, canAutosaveRun]);
 
   useEffect(() => {
     if (!currentOnlineSession()) return;

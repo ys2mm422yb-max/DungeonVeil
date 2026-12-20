@@ -29,8 +29,10 @@ const LOW_GPU_KEY = 'dungeon-veil-low-gpu';
 const ENEMY_VISUAL_ABSENCE_GRACE_MS = 5000;
 const TERMINAL_DEATH_POSE_SECONDS = 0.72;
 
-export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
+export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { gameState: GameState; onInitialGraphicsFailure?: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const initialGraphicsFailureRef = useRef(onInitialGraphicsFailure);
+  initialGraphicsFailureRef.current = onInitialGraphicsFailure;
   const stateRef = useRef(gameState);
   stateRef.current = gameState;
 
@@ -1128,7 +1130,14 @@ export function GameCanvasKayKit3D({ gameState }: { gameState: GameState }) {
       scene = new THREE.Scene();
       scene.background = new THREE.Color(0x171512);
       scene.fog = new THREE.Fog(0x171512, 30, 58);
-      renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+      } catch (error) {
+        // Only initial renderer allocation belongs to this UI. Asset errors and
+        // replacement renderer failures keep their existing handling.
+        initialGraphicsFailureRef.current?.();
+        throw error;
+      }
       renderer.setPixelRatio(Math.min(devicePixelRatio || 1, IS_ANDROID ? 0.8 : IS_IOS ? 0.9 : IS_MOBILE ? 0.88 : 1.2));
       renderer.shadowMap.enabled = !IS_MOBILE;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;

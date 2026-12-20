@@ -477,3 +477,100 @@ jobs:
         if: steps.runtime-tests.outcome == 'failure'
         run: exit 1
 
+
+  draft-room13-android-evidence:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.base.ref == 'fix/mobile-telegraphs-room-21-50-balance' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- dungeon-veil-complete-runtime-draft-room13-android:v1 -->')
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      DUNGEON_VEIL_URL: http://127.0.0.1:4173/DungeonVeil/
+      DUNGEON_VEIL_FULL_RUNTIME: '0'
+      BASE_PATH: /DungeonVeil/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.5'
+          cache: pnpm
+      - name: Verify Draft opt-in and exact synthetic source
+        run: node artifacts/dungeon-rpg/scripts/draft-room13-evidence.mjs source
+      - name: Install frozen workspace and Playwright runner
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@1.55.0 --lockfile=false
+          git diff --exit-code HEAD -- . ':(exclude)artifacts/dungeon-rpg/package.json'
+      - name: Install canonical Chromium
+        run: |
+          .github/scripts/install-playwright-deps-bounded.sh chromium
+          pnpm --dir artifacts/dungeon-rpg exec playwright install chromium
+      - name: Build and verify exact production assets
+        run: |
+          pnpm --dir artifacts/dungeon-rpg run build
+          node artifacts/dungeon-rpg/scripts/draft-room13-evidence.mjs build
+      - name: Run the one canonical Room 13 recovery case
+        id: room13
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/dungeon-veil-draft-room13"
+          pnpm --dir artifacts/dungeon-rpg exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > "$proof/preview.log" 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..60}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$proof/served-index.html"
+          cmp "$proof/served-index.html" artifacts/dungeon-rpg/dist/public/index.html
+          test ! -e artifacts/dungeon-rpg/test-results
+          status=0
+          timeout --signal=TERM --kill-after=30s 55m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+            --config=playwright.complete-runtime.config.mjs \
+            --project=android-chromium \
+            --grep='renderer recovery saves and freezes a real Solo run while the transition HUD is hidden$' \
+            tests/renderer-recovery-hidden-hud.spec.mjs > "$proof/playwright.log" 2>&1 || status=$?
+          cat "$proof/playwright.log"
+          node artifacts/dungeon-rpg/scripts/draft-room13-evidence.mjs result "$status"
+      - name: Upload bounded canonical Room 13 proof
+        if: steps.room13.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: draft-room13-android-evidence
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ runner.temp }}/dungeon-veil-draft-room13/success/
+      - name: Upload raw Room 13 diagnostics after failure
+        if: always() && steps.room13.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: draft-room13-android-failure-diagnostics
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/dungeon-veil-draft-room13/*.json
+            ${{ runner.temp }}/dungeon-veil-draft-room13/*.log
+            artifacts/dungeon-rpg/test-results/complete-runtime-results.json
+            artifacts/dungeon-rpg/test-results/complete-runtime-evidence/renderer-recovery-event-chronology-android-chromium.json
+            artifacts/dungeon-rpg/test-results/complete-runtime-evidence/webgl-recovered-hidden-hud-android-chromium.png
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/video.webm
+            artifacts/dungeon-rpg/test-results/**/error-context.md
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+      - name: Fail after preserving focused diagnostics
+        if: steps.room13.outcome == 'failure'
+        run: exit 1

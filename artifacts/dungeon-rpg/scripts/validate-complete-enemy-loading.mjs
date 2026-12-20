@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -94,9 +95,47 @@ const requiredCanvasContracts = [
   ['preloadKayKitEnemyVisuals(requiredEnemyTypes, requiredEnemyFamilyIds)', 'room transition does not stage its exact enemy family models'],
   ['preloadKayKitEnemyVisuals(plannedRoomEnemyTypes(nextFloor), plannedRoomEnemyFamilyIds(nextFloor))', 'next room background preload is not family-specific'],
   ['keeping previous room visible', 'room transition no longer retries while preserving the previous room'],
-  ['<GameCanvasKayKit3D key={rendererGeneration} gameState={renderState} />', '3D canvas is conditionally removed during model staging'],
 ];
 for (const [needle, message] of requiredCanvasContracts) if (!canvas.includes(needle)) failures.push(message);
+// Keep the renderer directly mounted in the returned host during staging.
+function hasAlwaysMountedRoomRenderer(source) {
+  const tree = ts.createSourceFile('GameCanvas.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  if (tree.parseDiagnostics.length) return false;
+  const component = tree.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'GameCanvas');
+  if (!component?.body) return false;
+  const returns = [];
+  function collectReturns(node) {
+    if (ts.isFunctionLike(node)) return; // Effect/listener callbacks are not component returns.
+    if (ts.isReturnStatement(node)) returns.push(node);
+    ts.forEachChild(node, collectReturns);
+  }
+  collectReturns(component.body);
+  if (returns.length !== 1 || returns[0] !== component.body.statements.at(-1)) return false;
+  let host = returns[0].expression;
+  while (host && ts.isParenthesizedExpression(host)) host = host.expression;
+  if (!host || !ts.isJsxElement(host) || host.openingElement.tagName.getText(tree) !== 'div') return false;
+
+  function attribute(node, name) {
+    const properties = node.attributes.properties;
+    if (properties.some(ts.isJsxSpreadAttribute)) return undefined;
+    const matches = properties.filter(property => ts.isJsxAttribute(property) && property.name.getText(tree) === name);
+    return matches.length === 1 ? matches[0].initializer : undefined;
+  }
+  const testId = attribute(host.openingElement, 'data-testid');
+  if (!testId || !ts.isStringLiteral(testId) || testId.text !== 'run-canvas-host') return false;
+  const renderers = host.children.filter(node =>
+    ts.isJsxSelfClosingElement(node) && node.tagName.getText(tree) === 'GameCanvasKayKit3D');
+  if (renderers.length !== 1) return false;
+  function usesIdentifier(name, identifier) {
+    const value = attribute(renderers[0], name);
+    return value && ts.isJsxExpression(value) && value.expression
+      && ts.isIdentifier(value.expression) && value.expression.text === identifier;
+  }
+  return usesIdentifier('key', 'rendererGeneration') && usesIdentifier('gameState', 'renderState');
+}
+if (!hasAlwaysMountedRoomRenderer(canvas)) {
+  failures.push('3D canvas must be a direct child of the unconditional run-canvas-host with rendererGeneration and renderState');
+}
 if (canvas.includes('useState<GameState | null>(null)')) failures.push('whole canvas is hidden while enemy models load');
 if (canvas.includes('failed: true')) failures.push('failed staging can reveal an unfinished next room');
 
