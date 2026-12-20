@@ -944,6 +944,18 @@ export class GameEngine {
     }
     for (let i = this.state.effects.length - 1; i >= 0; i--) {
       const effect = this.state.effects[i];
+      if (effect.fromEnemyId && effect.id.startsWith('telegraph-bone-lane-')) {
+        const windup = this.enemyWindups.get(effect.fromEnemyId);
+        if (windup?.lane) {
+          // A warning starts when aiming starts. Do not spend the already elapsed
+          // render frame on a newly spawned warning; let resolution own removal.
+          effect.lifeTime = Math.max(0, Math.min(effect.maxLifeTime, time - (windup.hitAt - effect.maxLifeTime)));
+        } else {
+          this.state.effects.splice(i, 1);
+          this.boneArcherWarningChanged = true;
+        }
+        continue;
+      }
       const shot = this.boneArcherShots.get(effect.id);
       if (shot) {
         if (shot.spent) {

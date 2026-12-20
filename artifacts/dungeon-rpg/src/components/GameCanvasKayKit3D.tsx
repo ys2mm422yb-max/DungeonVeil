@@ -597,13 +597,15 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       const active = new Set(lanes.map(lane => lane.id));
       for (const [id, visual] of boneLaneVisuals) {
         if (active.has(id)) continue;
-        scene.remove(visual);
+        scene.remove(visual, visual.userData.attackCue);
+        disposeObject(visual.userData.attackCue);
         disposeObject(visual);
         boneLaneVisuals.delete(id);
       }
 
       for (const lane of lanes) {
-        if (boneLaneVisuals.has(lane.id)) continue;
+        const existing = boneLaneVisuals.get(lane.id);
+        if (existing) continue;
         const radius = lane.maxRadius / TILE;
         const half = Math.min(radius, (lane.width ?? 0) / (TILE * 2));
         const turn = Math.asin(half / radius);
@@ -632,7 +634,31 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         visual.rotation.y = -(lane.angle ?? 0);
         visual.position.set(mapX(state, lane.x), 0.055, mapZ(state, lane.y));
         visual.add(fill, edge);
-        scene.add(visual);
+        // Secondary attacker cue, not another hit region. It stays above nearby bodies
+        // while actual scene depth still hides it behind solid scenery.
+        const cueShape = new THREE.Shape();
+        cueShape.moveTo(-0.25, 0.13);
+        cueShape.lineTo(0, -0.14);
+        cueShape.lineTo(0.25, 0.13);
+        cueShape.lineTo(0.13, 0.13);
+        cueShape.lineTo(0, -0.015);
+        cueShape.lineTo(-0.13, 0.13);
+        cueShape.closePath();
+        const attackCue = new THREE.Group();
+        for (const [scale, color, forward] of [[1.24, 0x251625, 0], [1, 0xffdc83, 0.012]]) {
+          const cue = new THREE.Mesh(new THREE.ShapeGeometry(cueShape), new THREE.MeshBasicMaterial({
+            color, depthTest: true, depthWrite: false, side: THREE.DoubleSide,
+          }));
+          cue.scale.setScalar(scale);
+          cue.position.z = forward;
+          cue.renderOrder = 14;
+          attackCue.add(cue);
+        }
+        attackCue.position.set(mapX(state, lane.x), 2.08, mapZ(state, lane.y));
+        attackCue.quaternion.copy(camera.quaternion);
+        visual.userData.attackCue = attackCue;
+        // Put it in world space so the camera-facing rotation never inherits the lane yaw.
+        scene.add(visual, attackCue);
         boneLaneVisuals.set(lane.id, visual);
       }
     };
@@ -1114,6 +1140,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         camera.userData.dungeonPlayerZ = playerZ + RUN_CAMERA.playerCenterOffset;
         updateRunCamera(camera, cameraGoal, playerX, playerZ, state.roomClearReady);
       }
+      for (const lane of boneLaneVisuals.values()) lane.userData.attackCue.quaternion.copy(camera.quaternion);
       renderer.render(scene, camera);
       // A lost context may return from render without painting anything. Keep
       // both the orientation hold and room-ready provenance intact in that case.
@@ -1279,7 +1306,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       for (const mesh of arrowVisuals.values()) disposeObject(mesh);
       for (const mesh of lootVisuals.values()) disposeObject(mesh);
       for (const visual of circleVisuals.values()) disposeObject(visual);
-      for (const visual of boneLaneVisuals.values()) disposeObject(visual);
+      for (const visual of boneLaneVisuals.values()) { disposeObject(visual.userData.attackCue); disposeObject(visual); }
       for (const sprite of damageVisuals.values()) { sprite.userData.texture?.dispose?.(); sprite.material?.dispose?.(); }
       if (particlePoints) disposeObject(particlePoints);
       if (roomRoot) disposeObject(roomRoot);
