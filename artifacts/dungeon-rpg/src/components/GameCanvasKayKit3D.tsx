@@ -41,6 +41,11 @@ function isBoneArcherLaunchCueActive(status: GameState['status'], id: string, ga
   return Number.isFinite(age) && age >= 0 && age < BONE_ARCHER_LAUNCH_CUE_MS;
 }
 
+function isBoneArcherFlightStreakActive(status: GameState['status'], id: string, progress: number, impacted: boolean) {
+  return status === 'playing' && !impacted && id.startsWith(BONE_ARCHER_SHOT_PREFIX)
+    && Number.isFinite(progress) && progress >= 0 && progress < 1;
+}
+
 export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { gameState: GameState; onInitialGraphicsFailure?: () => void }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const initialGraphicsFailureRef = useRef(onInitialGraphicsFailure);
@@ -547,8 +552,8 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         arrow.position.set(mapX(state, shot.x) + Math.cos(angle) * travel * progress, 0.88, mapZ(state, shot.y) + Math.sin(angle) * travel * progress);
         arrow.rotation.set(Math.PI / 2, -angle - Math.PI / 2, 0);
         if (shot.id.startsWith(BONE_ARCHER_SHOT_PREFIX)) {
-          const cueActive = isBoneArcherLaunchCueActive(state.status, shot.id, gameNow,
-            state.damageNumbers.some(number => number.id === `hit-${shot.id}`));
+          const impacted = state.damageNumbers.some(number => number.id === `hit-${shot.id}`);
+          const cueActive = isBoneArcherLaunchCueActive(state.status, shot.id, gameNow, impacted);
           let cue = arrow.userData.boneArcherLaunchCue;
           if (cueActive) {
             if (!cue) {
@@ -571,6 +576,37 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
             cue.scale.set(0.74, 1.20, 0.74).multiplyScalar(1.16).divideScalar(arrow.scale.x);
           }
           if (cue) cue.visible = cueActive;
+          const streakActive = isBoneArcherFlightStreakActive(state.status, shot.id, progress, impacted);
+          let streak = arrow.userData.boneArcherFlightStreak;
+          if (streakActive) {
+            if (!streak) {
+              streak = new THREE.Group();
+              streak.name = 'DungeonVeilBoneArcherFlightStreak';
+              streak.userData.shotId = shot.id;
+              const edge = new THREE.Mesh(new THREE.ConeGeometry(0.102, 0.58, 5), new THREE.MeshBasicMaterial({
+                color: 0x492114, depthTest: true, depthWrite: false, toneMapped: false,
+              }));
+              const core = new THREE.Mesh(new THREE.ConeGeometry(0.057, 0.48, 5), new THREE.MeshBasicMaterial({
+                color: 0xffdd94, depthTest: true, depthWrite: false, toneMapped: false,
+              }));
+              edge.renderOrder = 10;
+              core.renderOrder = 11;
+              core.position.z = -0.036;
+              streak.add(edge, core);
+              arrow.add(streak);
+              arrow.userData.boneArcherFlightStreak = streak;
+              arrow.userData.flightParentInverse = new THREE.Quaternion();
+            }
+            // Visual only: follow the projectile's exact X/Z; raise the readable streak above body overlap.
+            streak.position.copy(arrow.position);
+            streak.position.y = 2.32;
+            arrow.worldToLocal(streak.position);
+            streak.rotation.set(Math.PI / 2, Math.PI / 2 - angle, 0, 'YXZ');
+            // arrow is a direct scene child, so invert its rotation without allocating per frame.
+            streak.quaternion.premultiply(arrow.userData.flightParentInverse.copy(arrow.quaternion).invert());
+            streak.scale.setScalar(1 / arrow.scale.x);
+          }
+          if (streak) streak.visible = streakActive;
         }
         (arrow.userData.lineMaterials as any[] | undefined)?.forEach(material => {
           material.color?.set?.(shot.color);
@@ -1112,6 +1148,8 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       for (const arrow of arrowVisuals.values()) {
         const cue = arrow.userData.boneArcherLaunchCue;
         if (cue) cue.visible = false;
+        const streak = arrow.userData.boneArcherFlightStreak;
+        if (streak) streak.visible = false;
       }
       renderer.render(scene, camera);
       terminalFrameRendered = true;
