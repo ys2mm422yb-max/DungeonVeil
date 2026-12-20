@@ -11,6 +11,7 @@ import { getRoomSpawnPoints, sceneSpawnToGame } from './roomSpawn3D';
 import { skillRank } from './runSkills';
 import { getEncounterPlan } from './encounterPlan';
 import { bossCombatProfile } from './enemyRegionalIdentity';
+import { isInsideBoneArcherLane, lockBoneArcherLane, type BoneArcherLane } from './boneArcherLane';
 
 export interface RunGameState {
   status: 'playing' | 'gameover' | 'levelup' | 'paused';
@@ -54,6 +55,7 @@ type EnemyWindup = {
   range: number;
   archetype: ReturnType<typeof enemyArchetype>;
   index: number;
+  lane?: BoneArcherLane;
 };
 
 const ENEMY_STATS: Record<EnemyType, { hp: number; attack: number; defense: number; speed: number; size: number; xp: number; color: string }> = {
@@ -86,6 +88,7 @@ export class GameEngine {
   private lootCounter = 0;
   private roomEntrySnapshot: RoomEntrySnapshot | null = null;
   private enemyWindups = new Map<string, EnemyWindup>();
+  private boneArcherWarningChanged = false;
 
   input = { joyX: 0, joyY: 0, attack: false, skill: false, dodge: false, interact: false };
   onStateChange: (state: RunGameState) => void = () => {};
@@ -276,7 +279,8 @@ export class GameEngine {
     this.state.camera.x = this.state.player.x + 16;
     this.state.camera.y = this.state.player.y + 16;
 
-    if (timestamp - this.lastUiEmitTime >= UI_EMIT_MS) {
+    if (this.boneArcherWarningChanged || timestamp - this.lastUiEmitTime >= UI_EMIT_MS) {
+      this.boneArcherWarningChanged = false;
       this.lastUiEmitTime = timestamp;
       this.emit();
     }
@@ -549,8 +553,25 @@ export class GameEngine {
 
   private resolveEnemyAttack(enemy: Enemy, windup: EnemyWindup, time: number): void {
     const p = this.state.player;
-    const attackFromX = enemy.x + enemy.width / 2;
-    const attackFromY = enemy.y + enemy.height / 2;
+    const lane = windup.lane;
+    const exNow = enemy.x + enemy.width / 2;
+    const eyNow = enemy.y + enemy.height / 2;
+    if (lane) {
+      this.removeBoneArcherWarning(enemy);
+      // Separation can move the caster during a windup; never retarget a locked shot.
+      if (Math.hypot(exNow - lane.x, eyNow - lane.y) > 8 || lane.length <= 1) {
+        enemy.boneArcherAim = { angle:lane.angle, startedAt:enemy.lastAttackTime, holdUntil:time, canceled:true };
+        return;
+      }
+      this.state.effects.push({
+        id: `shot-bone-lane-${time}-${enemy.id}`, x: lane.x, y: lane.y, radius: 5, maxRadius: lane.length,
+        color: '#ffc66b', lifeTime: 0, maxLifeTime: Math.max(110,Math.round(lane.length/420*1000)),
+        type: 'beam', angle: lane.angle, width: 5, element: 'normal', fromEnemyId: enemy.id,
+      });
+      if (!isInsideBoneArcherLane(lane,p.x+16,p.y+16)) return;
+    }
+    const attackFromX = lane?.x ?? exNow;
+    const attackFromY = lane?.y ?? eyNow;
     const attackTargetX = p.x + 16;
     const attackTargetY = p.y + 16;
     const dist = Math.hypot(attackTargetX - attackFromX, attackTargetY - attackFromY);
@@ -592,6 +613,15 @@ export class GameEngine {
     this.state.particles.push(...makeHitSpark(p.x + 16, p.y + 16, skillRank(this.state.runSkills, 'defense') >= 2 ? '#83d6af' : '#ff453f', windup.archetype === 'dragon' ? 12 : 7));
   }
 
+  private removeBoneArcherWarning(enemy: Enemy): void {
+    const id = `telegraph-bone-lane-${enemy.lastAttackTime}-${enemy.id}`;
+    const index=this.state.effects.findIndex(effect => effect.id===id);
+    if(index>=0){
+      this.state.effects.splice(index,1);
+      this.boneArcherWarningChanged = true;
+    }
+  }
+
   private updateEnemies(dt: number, time: number): void {
     const p = this.state.player;
     for (let i = this.state.enemies.length - 1; i >= 0; i--) {
@@ -608,6 +638,7 @@ export class GameEngine {
       }
 
       if (enemy.hp <= 0) {
+        if(this.enemyWindups.get(enemy.id)?.lane)this.removeBoneArcherWarning(enemy);
         this.enemyWindups.delete(enemy.id);
         if (!enemy.isDead) this.beginEnemyDeath(enemy, time);
         if (time - enemy.deathTime >= (enemy.deathDuration ?? NORMAL_DEATH_MS)) this.state.enemies.splice(i, 1);
@@ -648,21 +679,30 @@ export class GameEngine {
         enemy.nextAttackTime = time + plan.attackDelay + windupMs;
         enemy.lastAttackTime = time;
         enemy.state = 'attack';
-        this.enemyWindups.set(enemy.id, { hitAt: time + windupMs, range: plan.attackRange, archetype, index: i });
         const ex = enemy.x + enemy.width / 2;
         const ey = enemy.y + enemy.height / 2;
+        const lane = this.equipmentMode === 'solo' && enemy.enemyFamilyId === 'bone-archer'
+          ? lockBoneArcherLane(ex, ey, playerCenterX, playerCenterY, plan.attackRange,
+              (x, y) => this.shotPathBlocked(ex,ey,x,y,0.08))
+          : undefined;
+        this.enemyWindups.set(enemy.id, { hitAt: time + windupMs, range: plan.attackRange, archetype, index: i, ...(lane ? { lane } : {}) });
+        if(lane){
+          enemy.boneArcherAim = { angle:lane.angle, startedAt:time, holdUntil:time+windupMs+220 };
+          this.boneArcherWarningChanged = true;
+        }
         const warningColor = archetype === 'dragon' ? (this.state.floor === 50 ? '#765cff' : '#ff633d') : archetype === 'guardian' ? '#e8a45d' : '#e6c987';
         const room10RangeWarning = this.state.floor === 10 && enemy.enemyType === 'boss';
         this.state.effects.push({
-          id: `telegraph-${room10RangeWarning ? 'room10-range-' : ''}${time}-${enemy.id}`,
+          id: `telegraph-${lane ? 'bone-lane-' : room10RangeWarning ? 'room10-range-' : ''}${time}-${enemy.id}`,
           x: ex,
           y: ey,
           radius: 0,
-          maxRadius: room10RangeWarning ? plan.attackRange * 1.18 : Math.max(30, plan.attackRange * 0.58),
+          maxRadius: lane?.length ?? (room10RangeWarning ? plan.attackRange * 1.18 : Math.max(30, plan.attackRange * 0.58)),
           color: warningColor,
           lifeTime: 0,
           maxLifeTime: windupMs,
-          type: 'circle',
+          type: lane ? 'beam' : 'circle',
+          ...(lane ? { angle: lane.angle, width: lane.halfWidth*2, fromEnemyId: enemy.id } : {}),
           element: archetype === 'dragon' ? (this.state.floor === 50 ? 'arcane' : 'fire') : 'normal',
         });
       }

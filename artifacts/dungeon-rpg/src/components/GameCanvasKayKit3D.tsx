@@ -111,6 +111,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     const lootVisuals = new Map<string, any>();
     const lootLoading = new Set<string>();
     const circleVisuals = new Map<string, any>();
+    const boneLaneVisuals = new Map<string, any>();
     const damageVisuals = new Map<string, any>();
     const particleColorCache = new Map<string, [number, number, number]>();
 
@@ -439,9 +440,13 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
           const moving = worldDisplacement > 0.0004;
           const attackFacingX = mapX(state, state.player.x + state.player.width / 2) - nextX;
           const attackFacingZ = mapZ(state, state.player.y + state.player.height / 2) - nextZ;
-          const targetAngle = enemy.state === 'attack' || !moving
-            ? Math.atan2(attackFacingX, attackFacingZ)
-            : Math.atan2(moveX, moveZ);
+          const aim=enemy.boneArcherAim;
+          const keepBowAim=aim && !aim.canceled && aim.startedAt===enemy.lastAttackTime && gameNow<=aim.holdUntil;
+          const targetAngle = keepBowAim
+            ? Math.atan2(Math.cos(aim.angle),Math.sin(aim.angle))
+            : enemy.state === 'attack' || !moving
+              ? Math.atan2(attackFacingX, attackFacingZ)
+              : Math.atan2(moveX, moveZ);
           const angleDelta = Math.atan2(Math.sin(targetAngle - visual.root.rotation.y), Math.cos(targetAngle - visual.root.rotation.y));
           visual.root.rotation.y += angleDelta * Math.min(1, delta * 12);
         }
@@ -581,6 +586,54 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         visual.scale.setScalar(scale);
         visual.userData.ring.material.opacity = showFullHitRadius ? 0.76 : Math.max(0, 0.9 * (1 - progress));
         if (visual.userData.light) visual.userData.light.intensity = (effect.element === 'fire' ? 5 : 3.6) * (1 - progress);
+      }
+    };
+
+    const syncBoneArcherLanes = (state: GameState) => {
+      const lanes = state.effects.filter(effect =>
+        effect.type === 'beam' && effect.id.startsWith('telegraph-bone-lane-') && effect.maxRadius > 1 && (effect.width ?? 0) > 0);
+      if (lanes.length === 0 && boneLaneVisuals.size === 0) return;
+
+      const active = new Set(lanes.map(lane => lane.id));
+      for (const [id, visual] of boneLaneVisuals) {
+        if (active.has(id)) continue;
+        scene.remove(visual);
+        disposeObject(visual);
+        boneLaneVisuals.delete(id);
+      }
+
+      for (const lane of lanes) {
+        if (boneLaneVisuals.has(lane.id)) continue;
+        const radius = lane.maxRadius / TILE;
+        const half = Math.min(radius, (lane.width ?? 0) / (TILE * 2));
+        const turn = Math.asin(half / radius);
+        // Trace the radial cap used by combat; a square-ended warning overstates the hit area.
+        const points = [new THREE.Vector2(0, half)];
+        for (let i = 0; i <= 16; i++) {
+          const arc = turn * (i / 8 - 1);
+          points.push(new THREE.Vector2(radius * Math.cos(arc), -radius * Math.sin(arc)));
+        }
+        points.push(new THREE.Vector2(0, -half));
+        const shape = new THREE.Shape(points);
+        shape.closePath();
+        // Keep the cue on the ground and let characters and solid props occlude it.
+        const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({
+          color: 0xdf752f, transparent: true, opacity: 0.48, depthTest: true, depthWrite: false,
+          side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+        }));
+        const edgeGeometry = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(p.x, p.y, 0.003)));
+        const edge = new THREE.LineLoop(edgeGeometry, new THREE.LineBasicMaterial({
+          color: 0xffce78, transparent: true, opacity: 0.95, depthTest: true, depthWrite: false,
+        }));
+        fill.rotation.x = edge.rotation.x = -Math.PI / 2;
+        fill.renderOrder = 12;
+        edge.renderOrder = 13;
+        const visual = new THREE.Group();
+        visual.rotation.y = -(lane.angle ?? 0);
+        visual.position.set(mapX(state, lane.x), 0.055, mapZ(state, lane.y));
+        visual.add(fill, edge);
+        scene.add(visual);
+        boneLaneVisuals.set(lane.id, visual);
       }
     };
 
@@ -1048,6 +1101,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         syncEnemies(state, delta, gameNow);
         syncArrows(state, wallNow);
         syncCircleEffects(state);
+        syncBoneArcherLanes(state);
         syncParticles(state);
         syncDamageNumbers(state);
         syncLoot(state, wallNow);
@@ -1225,6 +1279,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       for (const mesh of arrowVisuals.values()) disposeObject(mesh);
       for (const mesh of lootVisuals.values()) disposeObject(mesh);
       for (const visual of circleVisuals.values()) disposeObject(visual);
+      for (const visual of boneLaneVisuals.values()) disposeObject(visual);
       for (const sprite of damageVisuals.values()) { sprite.userData.texture?.dispose?.(); sprite.material?.dispose?.(); }
       if (particlePoints) disposeObject(particlePoints);
       if (roomRoot) disposeObject(roomRoot);
