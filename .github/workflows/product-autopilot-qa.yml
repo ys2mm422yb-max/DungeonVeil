@@ -178,11 +178,36 @@ jobs:
           curl --fail "$DUNGEON_VEIL_URL" > /dev/null
           read -r -a selected_specs <<< "$SELECTED_PRODUCT_SPECS"
           test "${#selected_specs[@]}" -gt 0
-          timeout --signal=TERM --kill-after=30s 55m pnpm --dir artifacts/dungeon-rpg exec playwright test \
-            "${selected_specs[@]}" \
-            --config=playwright.regression.config.mjs \
-            --project="$BROWSER_PROJECT" \
-            2>&1 | tee "/tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log"
+          if [[ "$BROWSER_PROJECT" == android-tablet-chromium ]]; then
+            timeout --signal=TERM --kill-after=30s 55m bash -c 'cd artifacts/dungeon-rpg && exec bash ../../.github/scripts/product-chapter-first/run-chapter-first.sh' \
+              2>&1 | tee "/tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log"
+          else
+            timeout --signal=TERM --kill-after=30s 55m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+              "${selected_specs[@]}" \
+              --config=playwright.regression.config.mjs \
+              --project="$BROWSER_PROJECT" \
+              2>&1 | tee "/tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log"
+          fi
+      - name: Recover stranded tablet chapter originals after an interrupted complement
+        if: always() && matrix.project == 'android-tablet-chromium' && steps.product-tests.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staged="$RUNNER_TEMP/product-partition-proof-$BROWSER_PROJECT/stage/chapter-files"
+          if [[ -d "$staged" ]]; then
+            dest="artifacts/dungeon-rpg/test-results/chapter-interrupted"
+            mkdir -p "$(dirname "$dest")"
+            test ! -e "$dest"
+            mv "$staged" "$dest"
+          fi
+      - name: Preserve tablet partition report originals
+        if: always() && matrix.project == 'android-tablet-chromium' && steps.product-tests.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dungeon-veil-product-partition-reports-${{ matrix.project }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: ${{ runner.temp }}/product-partition-proof-${{ matrix.project }}/*.json
       - name: Prove every selected Product spec executed
         if: steps.product-tests.outcome == 'success'
         run: >-
@@ -709,6 +734,7 @@ jobs:
             artifacts/dungeon-rpg/test-results/**/trace.zip
             artifacts/dungeon-rpg/test-results/**/*.webm
             artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+            artifacts/dungeon-rpg/test-results/**/chapter-evidence-*.png
             /tmp/dungeon-veil-product-playwright-${BROWSER_PROJECT}.log
             /tmp/dungeon-veil-product-preview.log
       - name: Fail product journeys after diagnostics

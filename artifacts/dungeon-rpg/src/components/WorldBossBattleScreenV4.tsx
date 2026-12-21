@@ -334,6 +334,13 @@ export function WorldBossBattleScreen({ event, saveData, language, onClose, onBo
   }, [onClose]);
 
   return <div data-testid="worldboss-battle-root" data-input-contract="stable-ref-v2" data-worldboss-key={profile.key} data-worldboss-theme={profile.theme} data-worldboss-speed={profile.combat.moveSpeed} data-worldboss-defense={profile.combat.defense} className="fixed inset-0 z-[120] overflow-hidden bg-[#080401] text-white" style={{ touchAction: 'none', overscrollBehavior: 'none' }}>
+    {/* Avoid re-blurring the moving arena behind the three combat controls. */}
+    <style>{`[data-testid="worldboss-battle-root"] [data-testid="worldboss-compact-status"] > div,
+[data-testid="worldboss-battle-root"] [data-testid="run-joystick"],
+[data-testid="worldboss-battle-root"] [data-testid="run-dash-button"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}`}</style>
     {state && <>
       <WorldBossLiteStage engineRef={engineRef} onReady={handleReady} onLoadError={handleLoadError} />
       <div data-testid="worldboss-compact-status" className="pointer-events-none absolute inset-x-3 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-50">
