@@ -3,16 +3,45 @@ import assert from 'node:assert/strict';
 const chapter='kaykit-chapter-evidence.spec.mjs', project='android-tablet-chromium';
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 const same=(a,b,msg)=>assert.deepEqual(a,b,msg);
-function configWithoutReportNoise(config){
+function configWithoutReportNoise(config, compareCatalog=false){
  assert(config&&typeof config==='object','missing Playwright config');
  const {reporter:_reporter,metadata,projects,...core}=config;
- const stableMeta=m=>{const {actualWorkers,...rest}=m??{};return rest;};
+ const stableMeta=m=>{
+  const {actualWorkers,...rest}=m??{};
+  if(actualWorkers!==undefined)assert.equal(actualWorkers,1,'unexpected actual workers');
+  if(!compareCatalog)return rest;
+  // Playwright's --list does not run the Git metadata setup plugin.
+  const {ci,gitCommit,gitDiff,...configured}=rest;
+  return configured;
+ };
  assert.equal(core.workers,1,'unexpected workers');
  assert.equal(core.shard??null,null,'unexpected shard');
  assert(Array.isArray(projects),'missing project config');
  const tablet=projects.find(p=>p.name===project);
  assert(tablet&&tablet.retries===0&&tablet.repeatEach===1,'unexpected tablet retries/repeat');
  return {...core,metadata:stableMeta(metadata),projects:projects.map(({metadata,...p})=>({...p,metadata:stableMeta(metadata)}))};
+}
+function verifyHostedProvenance(config,env){
+ if(env.GITHUB_ACTIONS!=='true')return;
+ const event=read(env.GITHUB_EVENT_PATH);
+ const hasPR=env.GITHUB_EVENT_NAME==='pull_request';
+ const pr=event.pull_request;
+ const sha=env.GITHUB_SHA,base=pr?.base?.sha;
+ const slug=env.GITHUB_REPOSITORY,run=env.GITHUB_RUN_ID, server=env.GITHUB_SERVER_URL;
+ assert(/^[a-f0-9]{40}$/.test(sha??'')&&/^\d+$/.test(run??'')&&
+  /^https:\/\//.test(server??'')&&/^[^/]+\/[^/]+$/.test(slug??''),'missing exact hosted provenance');
+ if(hasPR)assert(/^[a-f0-9]{40}$/.test(base??'')&&Number.isInteger(pr?.number),'missing exact PR provenance');
+ else assert(!pr&&['push','workflow_dispatch'].includes(env.GITHUB_EVENT_NAME),'unexpected hosted event');
+ const url=server+'/'+slug;
+ for(const {metadata} of [config,...config.projects]){
+  const ci=metadata?.ci,git=metadata?.gitCommit;
+  assert(ci&&git,'missing recorded CI/Git provenance');
+  assert.equal(ci.commitHash,sha,'wrong CI merge SHA');
+  assert.equal(git.hash,sha,'wrong checked-out merge SHA');
+  assert.equal(ci.buildHref,url+'/actions/runs/'+run,'wrong Actions run');
+  assert.equal(ci.prBaseHash,hasPR?base:undefined,'wrong PR base SHA');
+  assert.equal(ci.prHref,hasPR?url+'/pull/'+pr.number:undefined,'wrong pull request');
+ }
 }
 function enumerate(report,checkRuns){
  assert(Array.isArray(report?.suites)&&Array.isArray(report.errors)&&report.stats,'invalid report');
@@ -35,10 +64,12 @@ function enumerate(report,checkRuns){
  }
  visit(report.suites);assert(out.size,'no cases');return out;
 }
-export function combine(canonical,first,rest){
- const cfg=configWithoutReportNoise(canonical.config);
- same(configWithoutReportNoise(first.config),cfg,'chapter configuration differs');
- same(configWithoutReportNoise(rest.config),cfg,'complement configuration differs');
+export function combine(canonical,first,rest,env=process.env){
+ const cfg=configWithoutReportNoise(canonical.config,true);
+ same(configWithoutReportNoise(first.config,true),cfg,'chapter configuration differs');
+ same(configWithoutReportNoise(rest.config,true),cfg,'complement configuration differs');
+ same(configWithoutReportNoise(first.config),configWithoutReportNoise(rest.config),'execution configuration or Git metadata differs');
+ verifyHostedProvenance(first.config,env);
  const frozen=enumerate(canonical,false),a=enumerate(first,true),b=enumerate(rest,true);
  assert([...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
  assert([...a.keys()].every(k=>!b.has(k)),'overlapping case sets');
