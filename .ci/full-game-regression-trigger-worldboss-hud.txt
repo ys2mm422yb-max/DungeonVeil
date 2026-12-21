@@ -1,0 +1,5 @@
+Purpose: Run the existing full four-portrait regression against the exact World Boss HUD draft using its supported feature-branch push trigger.
+Source parent: cd79f47261bd2dfd2e462d090cdef5b2b988ee1e
+Integration base: 4ce55ed598725044ca5d6604653bad44250d368a
+Prior exact Product: 50814314380, 184 passed. PR-triggered FGR 50814314438 resolved to phone smoke because earlier binding history was cancelled.
+This receipt changes no product, workflow or test. Do not waive prior evidence or deploy this draft.
