@@ -1,0 +1,81 @@
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const chapter='kaykit-chapter-evidence.spec.mjs', project='android-tablet-chromium';
+const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
+const same=(a,b,msg)=>assert.deepEqual(a,b,msg);
+function configWithoutReportNoise(config){
+ assert(config&&typeof config==='object','missing Playwright config');
+ const {reporter:_reporter,metadata,projects,...core}=config;
+ const stableMeta=m=>{const {actualWorkers,...rest}=m??{};return rest;};
+ assert.equal(core.workers,1,'unexpected workers');
+ assert.equal(core.shard??null,null,'unexpected shard');
+ assert(Array.isArray(projects),'missing project config');
+ const tablet=projects.find(p=>p.name===project);
+ assert(tablet&&tablet.retries===0&&tablet.repeatEach===1,'unexpected tablet retries/repeat');
+ return {...core,metadata:stableMeta(metadata),projects:projects.map(({metadata,...p})=>({...p,metadata:stableMeta(metadata)}))};
+}
+function enumerate(report,checkRuns){
+ assert(Array.isArray(report?.suites)&&Array.isArray(report.errors)&&report.stats,'invalid report');
+ const out=new Map();
+ function visit(suites){
+  for(const s of suites) {
+   for(const sp of s.specs??[]){
+    for(const test of sp.tests??[]){
+     assert.equal(test.projectName,project,'wrong project');
+     const file=sp.file??s.file;
+     assert(typeof sp.id==='string'&&sp.id&&typeof file==='string'&&file,'unstable case identity');
+     assert(typeof sp.title==='string'&&Number.isInteger(sp.line)&&Number.isInteger(sp.column),'missing case coordinates');
+     const id=JSON.stringify([file,sp.id,test.projectName,sp.title,sp.line,sp.column]);assert(!out.has(id),'duplicate case');
+     if(checkRuns){assert(Array.isArray(test.results)&&test.results.length===1,'missing result or retry');assert.equal(test.results[0].retry,0,'retry occurred');}
+     out.set(id,{file,test});
+    }
+   }
+   visit(s.suites??[]);
+  }
+ }
+ visit(report.suites);assert(out.size,'no cases');return out;
+}
+export function combine(canonical,first,rest){
+ const cfg=configWithoutReportNoise(canonical.config);
+ same(configWithoutReportNoise(first.config),cfg,'chapter configuration differs');
+ same(configWithoutReportNoise(rest.config),cfg,'complement configuration differs');
+ const frozen=enumerate(canonical,false),a=enumerate(first,true),b=enumerate(rest,true);
+ assert([...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
+ assert([...a.keys()].every(k=>!b.has(k)),'overlapping case sets');
+ same([...a.keys(),...b.keys()].sort(),[...frozen.keys()].sort(),'missing/extra cases');
+ const sum=k=>[first,rest].reduce((n,r)=>{assert(Number.isFinite(r.stats[k])&&r.stats[k]>=0,'invalid stats');return n+r.stats[k]},0);
+ const statuses={expected:0,skipped:0,unexpected:0,flaky:0};
+ for(const {test} of [...a.values(),...b.values()]){
+  assert(Object.hasOwn(statuses,test.status),'invalid Playwright status');statuses[test.status]++;
+ }
+ for(const [k,n] of Object.entries(statuses))assert.equal(sum(k),n,'status totals mismatch');
+ const errors=[...first.errors,...rest.errors];
+ return {config:first.config,suites:[...first.suites,...rest.suites],errors,
+  stats:{startTime:first.stats.startTime,duration:sum('duration'),...statuses}};
+}
+export function splitFixture(report){
+ const one=report.suites.filter(s=>s.file===chapter),other=report.suites.filter(s=>s.file!==chapter);
+ assert.equal(one.length,1);
+ function part(suites){
+  const next={...report,suites};const stats={expected:0,skipped:0,unexpected:0,flaky:0};
+  for(const {test} of enumerate(next,true).values())stats[test.status]++;
+  return {...next,stats:{...report.stats,...stats,duration:0}};
+ }
+ return [part(one),part(other)];
+}
+if(process.argv[2]==='--self-test'){
+ const report=read(process.argv[3]),[a,b]=splitFixture(report);
+ const merged=combine(report,a,b);assert.equal(merged.stats.expected,45);assert.equal(merged.stats.unexpected,1);assert.equal(merged.stats.flaky,0);
+ const clone=structuredClone;
+ assert.throws(()=>combine(report,a,{...b,suites:[...b.suites,a.suites[0]]}));
+ assert.throws(()=>combine(report,a,{...b,suites:b.suites.slice(1)}));
+ const forged=clone(a);forged.suites[0].specs[0].tests[0].results[0].retry=1;assert.throws(()=>combine(report,forged,b));
+ const fake=clone(a);fake.stats.unexpected=0;assert.throws(()=>combine(report,fake,b));
+ const diff=clone(a);diff.config.workers=2;assert.throws(()=>combine(report,diff,b));
+ const damaged=clone(a);damaged.suites[0].specs[0].tests[0].results=[];assert.throws(()=>combine(report,damaged,b));
+ const phantom=clone(a);phantom.suites[0].specs[0].id='unlisted';assert.throws(()=>combine(report,phantom,b));
+ console.log('5-rejection fixture plus overlapping case rejected; exact hosted red retained with 45 passes + 1 failure, all result attachments preserved.');
+}else if(process.argv.length>2){
+ const [, ,c,a,b,out]=process.argv; const report=combine(read(c),read(a),read(b));fs.writeFileSync(out,JSON.stringify(report,null,2));
+ if(report.errors.length||report.stats.unexpected||report.stats.flaky)process.exitCode=1;
+}

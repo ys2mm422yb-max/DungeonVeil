@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Prototype only. Call within the existing Playwright job's single 55m envelope.
+set -euo pipefail
+: "${SELECTED_PRODUCT_SPECS:?}"
+: "${BROWSER_PROJECT:?}"
+: "${RUNNER_TEMP:?}"
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+chapter=tests/kaykit-chapter-evidence.spec.mjs
+read -r -a specs <<<"$SELECTED_PRODUCT_SPECS"
+matches=0
+rest=()
+for spec in "${specs[@]}"; do
+  if [[ "$spec" == "$chapter" ]]; then matches=$((matches+1)); else rest+=("$spec"); fi
+done
+runner=(pnpm exec playwright test)
+base=(--config=playwright.regression.config.mjs --project="$BROWSER_PROJECT")
+if [[ "$BROWSER_PROJECT" != android-tablet-chromium || "$matches" -eq 0 ]]; then
+  exec "${runner[@]}" "${specs[@]}" "${base[@]}"
+fi
+test "$matches" -eq 1
+# Chapter-only adaptive selections already place the long case first.
+if [[ "${#rest[@]}" -eq 0 ]]; then
+  exec "${runner[@]}" "${specs[@]}" "${base[@]}"
+fi
+proof="$RUNNER_TEMP/product-partition-proof-$BROWSER_PROJECT"
+stage="$proof/stage"
+mkdir -p "$proof"
+mkdir "$stage"
+PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/canonical.json" "${runner[@]}" "${specs[@]}" "${base[@]}" --list --reporter=json
+a=0
+PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/01-chapter.json" "${runner[@]}" "$chapter" "${base[@]}" || a=$?
+if [[ -d test-results ]]; then mv test-results "$stage/chapter-files"; fi
+if [[ -d playwright-report ]]; then mv playwright-report "$stage/chapter-html"; fi
+# This known per-invocation file is not a media collision. Preserve both originals.
+if [[ -f "$stage/chapter-files/.last-run.json" ]]; then
+  mv "$stage/chapter-files/.last-run.json" "$proof/chapter-last-run.json"
+fi
+b=0
+PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/02-rest.json" "${runner[@]}" "${rest[@]}" "${base[@]}" || b=$?
+mkdir -p test-results
+if [[ -f test-results/.last-run.json ]]; then
+  cp test-results/.last-run.json "$proof/complement-last-run.json"
+fi
+media=0
+if [[ -d "$stage/chapter-files" ]]; then
+  node "$here/restore-product-media.mjs" "$stage/chapter-files" test-results || media=$?
+fi
+if (( media )); then
+  # The existing failure collector must retain the chapter's original bytes.
+  # No colliding file is overwritten; this fallback is always a hard failure.
+  test ! -e test-results/chapter-restore-failure
+  mv "$stage/chapter-files" test-results/chapter-restore-failure
+elif [[ -d "$stage/chapter-files" ]]; then
+  mv "$stage/chapter-files" "$stage/restored-chapter-files"
+fi
+merged=0
+node "$here/merge-product-parts.mjs" "$proof/canonical.json" "$proof/01-chapter.json" "$proof/02-rest.json" test-results/full-game-results.json || merged=$?
+if (( a || b || media || merged )); then exit 1; fi
