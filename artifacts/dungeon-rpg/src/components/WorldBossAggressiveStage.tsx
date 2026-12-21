@@ -5,6 +5,7 @@ import { WorldBossPerspectiveStage } from './WorldBossPerspectiveStage';
 type Props = {
   engineRef: React.RefObject<GameEngine | null>;
   onReady: () => void;
+  onLoadError?: (message: string) => void;
 };
 
 type AttackKind = 'breath' | 'claw' | 'slam';
@@ -40,7 +41,7 @@ const CLAW_ARC_DOT = 0.12;
 const SLAM_WINDUP_MS = 620;
 const SLAM_RANGE = 205;
 
-export function WorldBossAggressiveStage({ engineRef, onReady }: Props) {
+export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Props) {
   const releasedAtRef = useRef(0);
   const frameRef = useRef(0);
   const nextAttackAtRef = useRef(0);
@@ -226,5 +227,5 @@ export function WorldBossAggressiveStage({ engineRef, onReady }: Props) {
     };
   }, [engineRef]);
 
-  return <WorldBossPerspectiveStage engineRef={engineRef} onReady={handleReady} />;
+  return <WorldBossPerspectiveStage engineRef={engineRef} onReady={handleReady} onLoadError={onLoadError} />;
 }

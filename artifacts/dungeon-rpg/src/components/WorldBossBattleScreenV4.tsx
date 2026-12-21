@@ -140,7 +140,10 @@ export function WorldBossBattleScreen({ event, saveData, language, onClose, onBo
 
   const handleLoadError = useCallback((message: string) => {
     if (loadErrorRef.current) return;
-    const nextMessage = message || (de ? 'Der schwarze Drache konnte nicht sicher geladen werden.' : 'The black dragon could not be loaded safely.');
+    const fallback = de ? 'Der schwarze Drache konnte nicht sicher geladen werden.' : 'The black dragon could not be loaded safely.';
+    const nextMessage = message === 'worldboss-webgl-unavailable'
+      ? (de ? 'Die 3D-Grafik konnte in diesem Browser nicht gestartet werden.' : '3D graphics could not start in this browser.')
+      : message === 'worldboss-stage-load-failed' ? fallback : message || fallback;
     loadErrorRef.current = nextMessage;
     readyRef.current = false;
     setReady(false);

@@ -27,6 +27,7 @@ const ARENA_MODELS = {
 type Props = {
   engineRef: React.RefObject<GameEngine | null>;
   onReady: () => void;
+  onLoadError?: (message: string) => void;
 };
 
 type ProjectileSlot = { mesh: any; material: any; fireCore: any; fireGlow: any; fireMaterial: any; glowMaterial: any; breath: any; breathMaterial: any };
@@ -34,10 +35,12 @@ type ProjectileSlot = { mesh: any; material: any; fireCore: any; fireGlow: any; 
 const clamp = (value: number, minimum: number, maximum: number) => Math.max(minimum, Math.min(maximum, value));
 const damp = (current: number, target: number, speed: number, delta: number) => current + (target - current) * (1 - Math.exp(-speed * delta));
 
-export function WorldBossPerspectiveStage({ engineRef, onReady }: Props) {
+export function WorldBossPerspectiveStage({ engineRef, onReady, onLoadError }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const readyRef = useRef(onReady);
   readyRef.current = onReady;
+  const loadErrorRef = useRef(onLoadError);
+  loadErrorRef.current = onLoadError;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -513,6 +516,7 @@ export function WorldBossPerspectiveStage({ engineRef, onReady }: Props) {
       }
     };
 
+    let bootFailure = 'worldboss-stage-load-failed';
     const boot = async () => {
       if (!state()) return;
       await loadKayKitManifest();
@@ -524,7 +528,9 @@ export function WorldBossPerspectiveStage({ engineRef, onReady }: Props) {
       scene = new THREE.Scene();
       scene.background = new THREE.Color(0x151116);
       scene.fog = new THREE.Fog(0x151116, 24, 50);
+      bootFailure = 'worldboss-webgl-unavailable';
       renderer = new THREE.WebGLRenderer({ antialias: !IS_MOBILE, alpha: false, powerPreference: 'high-performance', precision: IS_MOBILE ? 'mediump' : 'highp' });
+      bootFailure = 'worldboss-stage-load-failed';
       renderer.shadowMap.enabled = !IS_MOBILE;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -592,7 +598,11 @@ export function WorldBossPerspectiveStage({ engineRef, onReady }: Props) {
     window.addEventListener('orientationchange', resize);
     viewport?.addEventListener('resize', resize);
     viewport?.addEventListener('scroll', resize);
-    void boot().catch(error => console.error('World boss low-cost renderer failed', error));
+    void boot().catch(error => {
+      if (disposed) return;
+      console.error('World boss low-cost renderer failed', error);
+      loadErrorRef.current?.(bootFailure);
+    });
 
     return () => {
       disposed = true;
