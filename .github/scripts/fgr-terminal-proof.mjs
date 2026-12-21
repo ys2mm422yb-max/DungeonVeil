@@ -29,8 +29,8 @@ function directory(root,names){
  assert.deepEqual(lines.slice().sort(),entries.map(e=>e.sha256+'  '+e.stagedName).sort());
  return {out,total,meta};
 }
-function verifyPhoneAttack(t,a){
- assert(t.postDeathAttackObservedMs>=750);
+function verifyPostDeathAttack(t,a){
+ assert(Number.isFinite(t.postDeathAttackObservedMs)&&t.postDeathAttackObservedMs>=750);
  assert(Object.hasOwn(a,'postDeathAttackInput'));
  const p=t.postDeathAttackInput, lethal=t.preEmitDeathBoundary?.transitionStartedAt;
  assert(p?.version===1&&p.key==='Space');
@@ -57,8 +57,7 @@ export function verifyTerminal({evidence,video,authority,project=PROJECT}){
  const t=JSON.parse(e.out[prefix+'.trace.json']), a=e.meta.traceAcceptance;
  assert.equal(t.project,project);assert(t.before.hp>0 && t.before.status==='playing');
  assert(t.after.hp===0&&t.after.status==='gameover');
- if(project===PHONE)verifyPhoneAttack(t,a);
- else assert.equal(t.after.playerLastAttackTime,0);
+ verifyPostDeathAttack(t,a);
  assert.deepEqual(t.deathSequenceStates,['settling','settled']);assert.equal(t.deathSequence,'settled');
  assert.equal(t.terminalRenderMode,'frozen-final-pose');assert.equal(t.terminalRenderFrames,1);
  assert(t.postDeathAttackBlocked===true&&Number.isFinite(t.postDeathAttackObservedMs)&&t.postDeathAttackObservedMs>0);
