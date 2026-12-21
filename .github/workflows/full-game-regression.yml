@@ -51,7 +51,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       mode: ${{ steps.select.outputs.mode }}
-      quick-matrix: ${{ steps.select.outputs.quick-matrix }}
       tablet-pilot: ${{ steps.select.outputs.tablet-pilot }}
       ipad-pilot: ${{ steps.select.outputs.ipad-pilot }}
       phone-pilot: ${{ steps.select.outputs.phone-pilot }}
@@ -142,14 +141,6 @@ jobs:
           mode="$(tr -d '[:space:]' < "$mode_file")"
           [[ "$mode" == 'omit' || "$mode" == 'smoke' || "$mode" == 'focused' || "$mode" == 'full' ]]
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          phones='[{"project":"iphone-webkit","browser":"webkit"},{"project":"android-chromium","browser":"chromium"}]'
-          if [[ "$mode" == focused ]]; then
-            matrix="$(jq -cn --argjson phones "$phones" '{include:($phones + [{"project":"ipad-portrait-webkit","browser":"webkit"},{"project":"android-tablet-chromium","browser":"chromium"}])}')"
-          else
-            matrix="$(jq -cn --argjson phones "$phones" '{include:$phones}')"
-          fi
-          echo "quick-matrix=$matrix" >> "$GITHUB_OUTPUT"
-
           pilot=false
           ready_pilots=false
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request ]] &&
@@ -341,7 +332,7 @@ jobs:
           path: artifacts/dungeon-rpg/dist/public
 
   browser-smoke:
-    if: needs.fgr-plan.outputs.mode == 'smoke' || needs.fgr-plan.outputs.mode == 'focused'
+    if: needs.fgr-plan.outputs.mode == 'smoke'
     needs: [fgr-plan, static-regression]
     # Playwright 1.55 WebKit is built against Ubuntu 24.04 libraries. Pin the
     # browser runner so an ubuntu-latest image rollover cannot invalidate the
@@ -350,11 +341,15 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      max-parallel: 4
-      matrix: ${{ fromJSON(needs.fgr-plan.outputs.quick-matrix) }}
+      max-parallel: 2
+      matrix:
+        include:
+          - project: iphone-webkit
+            browser: webkit
+          - project: android-chromium
+            browser: chromium
     env:
       BROWSER_PROJECT: ${{ matrix.project }}
-      FGR_MODE: ${{ needs.fgr-plan.outputs.mode }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -397,28 +392,19 @@ jobs:
             sleep 1
           done
           curl --fail "$DUNGEON_VEIL_URL" > /dev/null
-          if [[ "$FGR_MODE" == "focused" ]]; then
-            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-            curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$RUNNER_TEMP/focused-served.html"
-            cmp "$RUNNER_TEMP/focused-served.html" artifacts/dungeon-rpg/dist/public/index.html
-          fi
-
-          TEST_FILES=(tests/full-game-smoke.spec.mjs tests/worldboss-block1.spec.mjs)
+          TEST_FILES="tests/full-game-smoke.spec.mjs tests/worldboss-block1.spec.mjs"
           GREP_PATTERN='new run renders responsive combat controls and stays stable|world boss'
-          if [[ "$FGR_MODE" == "focused" ]]; then
-            TEST_FILES=(tests/worldboss-block1.spec.mjs)
-            GREP_PATTERN='world boss loads the original FBX and accepts movement plus dash$'
-          elif [[ "$BROWSER_PROJECT" == "iphone-webkit" ]]; then
-            TEST_FILES+=(tests/new-run-preload-deadline.spec.mjs)
+          if [[ "$BROWSER_PROJECT" == "iphone-webkit" ]]; then
+            TEST_FILES="$TEST_FILES tests/new-run-preload-deadline.spec.mjs"
             GREP_PATTERN="$GREP_PATTERN|room 1 stays on the run loading screen until its rat model is ready"
           fi
           timeout --signal=TERM --kill-after=30s 22m pnpm --dir artifacts/dungeon-rpg exec playwright test \
-            "${TEST_FILES[@]}" \
+            $TEST_FILES \
             --config=playwright.regression.config.mjs \
             --project="$BROWSER_PROJECT" \
             --grep="$GREP_PATTERN"
       - name: Prepare compact successful iPhone required-preload review media
-        if: steps.smoke-tests.outcome == 'success' && matrix.project == 'iphone-webkit' && env.FGR_MODE == 'smoke'
+        if: steps.smoke-tests.outcome == 'success' && matrix.project == 'iphone-webkit'
         shell: bash
         run: |
           mkdir -p /tmp/required-preload-review
@@ -427,7 +413,7 @@ jobs:
           cp "$VIDEO_PATH" /tmp/required-preload-review/required-preload-review.webm
           cp artifacts/dungeon-rpg/test-results/full-game-results.json /tmp/required-preload-review/full-game-results.json
       - name: Upload successful iPhone required-preload review evidence
-        if: steps.smoke-tests.outcome == 'success' && matrix.project == 'iphone-webkit' && env.FGR_MODE == 'smoke'
+        if: steps.smoke-tests.outcome == 'success' && matrix.project == 'iphone-webkit'
         uses: actions/upload-artifact@v4
         with:
           name: required-preload-temporal-evidence-${{ matrix.project }}
@@ -435,28 +421,8 @@ jobs:
           retention-days: 5
           compression-level: 9
           path: /tmp/required-preload-review
-      - name: Require exact focused test and original arena image
-        id: focused-evidence
-        if: steps.smoke-tests.outcome == 'success' && env.FGR_MODE == 'focused'
-        shell: bash
-        run: |
-          set -euo pipefail
-          node .github/scripts/select-full-game-regression-mode.mjs --verify-focused-evidence \
-            --project "$BROWSER_PROJECT" \
-            --report artifacts/dungeon-rpg/test-results/full-game-results.json \
-            --evidence-dir "$RUNNER_TEMP/focused-worldboss-originals" \
-            --checkout "$GITHUB_SHA" \
-            --served-index-sha "$(sha256sum "$RUNNER_TEMP/focused-served.html" | cut -d' ' -f1)"
-      - name: Upload focused World Boss evidence
-        if: steps.smoke-tests.outcome == 'success' && env.FGR_MODE == 'focused'
-        uses: actions/upload-artifact@v4
-        with:
-          name: focused-worldboss-evidence-${{ matrix.project }}-${{ github.run_attempt }}
-          if-no-files-found: error
-          retention-days: 5
-          path: ${{ runner.temp }}/focused-worldboss-originals
-      - name: Upload smoke or focused-evidence failure originals
-        if: always() && (steps.smoke-tests.outcome == 'failure' || steps.focused-evidence.outcome == 'failure')
+      - name: Upload smoke failure evidence
+        if: steps.smoke-tests.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: fast-smoke-failure-${{ matrix.project }}
@@ -469,8 +435,6 @@ jobs:
             artifacts/dungeon-rpg/test-results/**/*.webm
             artifacts/dungeon-rpg/test-results/**/test-failed-*.png
             /tmp/dungeon-veil-preview.log
-            ${{ runner.temp }}/focused-served.html
-            ${{ runner.temp }}/focused-worldboss-originals
       - name: Fail compact smoke after diagnostics
         if: steps.smoke-tests.outcome == 'failure'
         run: exit 1
@@ -1231,3 +1195,116 @@ jobs:
           path: |
             artifacts/dungeon-rpg/test-results/full-game-results.json
             /tmp/dungeon-veil-preview.log
+
+  browser-focused:
+    if: needs.fgr-plan.outputs.mode == 'focused'
+    needs: [fgr-plan, static-regression]
+    # Playwright 1.55 WebKit is built against Ubuntu 24.04 libraries. Pin the
+    # browser runner so an ubuntu-latest image rollover cannot invalidate the
+    # cached browser engine or make install-deps silently incomplete.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - project: iphone-webkit
+            browser: webkit
+          - project: android-chromium
+            browser: chromium
+          - project: ipad-portrait-webkit
+            browser: webkit
+          - project: android-tablet-chromium
+            browser: chromium
+    env:
+      BROWSER_PROJECT: ${{ matrix.project }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Install deterministic browser runner
+        run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
+      - name: Restore browser engine cache
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}
+      - name: Install browser system dependencies
+        run: bash .github/scripts/install-playwright-deps-bounded.sh ${{ matrix.browser }}
+      - name: Install browser engine
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir artifacts/dungeon-rpg exec playwright install ${{ matrix.browser }}
+      - name: Download production output
+        uses: actions/download-artifact@v4
+        with:
+          name: dungeon-veil-pages-build-${{ github.sha }}
+          path: artifacts/dungeon-rpg/dist/public
+      - name: Run the one selected World Boss check
+        id: smoke-tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > /tmp/dungeon-veil-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$RUNNER_TEMP/focused-served.html"
+          cmp "$RUNNER_TEMP/focused-served.html" artifacts/dungeon-rpg/dist/public/index.html
+          timeout --signal=TERM --kill-after=30s 22m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+            tests/worldboss-block1.spec.mjs \
+            --config=playwright.regression.config.mjs \
+            --project="$BROWSER_PROJECT" \
+            --grep='world boss loads the original FBX and accepts movement plus dash$'
+      - name: Require exact focused test and original arena image
+        id: focused-evidence
+        if: steps.smoke-tests.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .github/scripts/select-full-game-regression-mode.mjs --verify-focused-evidence \
+            --project "$BROWSER_PROJECT" \
+            --report artifacts/dungeon-rpg/test-results/full-game-results.json \
+            --evidence-dir "$RUNNER_TEMP/focused-worldboss-originals" \
+            --checkout "$GITHUB_SHA" \
+            --served-index-sha "$(sha256sum "$RUNNER_TEMP/focused-served.html" | cut -d' ' -f1)"
+      - name: Upload focused World Boss evidence
+        if: steps.smoke-tests.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-worldboss-evidence-${{ matrix.project }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 5
+          path: ${{ runner.temp }}/focused-worldboss-originals
+      - name: Upload smoke or focused-evidence failure originals
+        if: always() && (steps.smoke-tests.outcome == 'failure' || steps.focused-evidence.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-worldboss-failure-${{ matrix.project }}
+          if-no-files-found: warn
+          retention-days: 5
+          compression-level: 9
+          path: |
+            artifacts/dungeon-rpg/test-results/full-game-results.json
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/*.webm
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+            /tmp/dungeon-veil-preview.log
+            ${{ runner.temp }}/focused-served.html
+            ${{ runner.temp }}/focused-worldboss-originals
+      - name: Fail compact smoke after diagnostics
+        if: steps.smoke-tests.outcome == 'failure'
+        run: exit 1
