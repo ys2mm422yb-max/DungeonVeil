@@ -802,6 +802,14 @@ export function updateKayKitEnemyVisual(visual: KayKitEnemyVisual, enemy: Enemy,
     }
   }
 
+  const archerAim=enemy.boneArcherAim;
+  if (visual.awaitingRelease && archerAim?.canceled && archerAim.startedAt === visual.lastAttackTime) {
+    visual.awaitingRelease = false;
+    visual.attackRemaining = 0;
+    visual.bowRig?.updateShotPose(0);
+    returnToLocomotion(visual, locomotion);
+  }
+
   if (visual.awaitingRelease && now >= (visual.attackResolveAt ?? Number.POSITIVE_INFINITY)) {
     visual.awaitingRelease = false;
     visual.attackRemaining = 0;

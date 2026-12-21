@@ -11,6 +11,7 @@ import { getRoomSpawnPoints, sceneSpawnToGame } from './roomSpawn3D';
 import { skillRank } from './runSkills';
 import { getEncounterPlan } from './encounterPlan';
 import { bossCombatProfile } from './enemyRegionalIdentity';
+import { isInsideBoneArcherLane, lockBoneArcherLane, type BoneArcherLane } from './boneArcherLane';
 
 export interface RunGameState {
   status: 'playing' | 'gameover' | 'levelup' | 'paused';
@@ -54,6 +55,7 @@ type EnemyWindup = {
   range: number;
   archetype: ReturnType<typeof enemyArchetype>;
   index: number;
+  lane?: BoneArcherLane;
 };
 
 const ENEMY_STATS: Record<EnemyType, { hp: number; attack: number; defense: number; speed: number; size: number; xp: number; color: string }> = {
@@ -86,6 +88,14 @@ export class GameEngine {
   private lootCounter = 0;
   private roomEntrySnapshot: RoomEntrySnapshot | null = null;
   private enemyWindups = new Map<string, EnemyWindup>();
+  private boneArcherShots = new Map<string, {
+    lane: BoneArcherLane;
+    releasedAt: number;
+    attack: number;
+    index: number;
+    spent: boolean;
+  }>();
+  private boneArcherWarningChanged = false;
 
   input = { joyX: 0, joyY: 0, attack: false, skill: false, dodge: false, interact: false };
   onStateChange: (state: RunGameState) => void = () => {};
@@ -128,6 +138,7 @@ export class GameEngine {
     this.lastTime = 0;
     this.lastUiEmitTime = 0;
     this.enemyWindups.clear();
+    this.boneArcherShots.clear();
     this.spawnRoom();
     this.captureRoomEntrySnapshot();
     this.saveNow('new-run');
@@ -156,6 +167,7 @@ export class GameEngine {
     this.lastTime = 0;
     this.lastUiEmitTime = 0;
     this.enemyWindups.clear();
+    this.boneArcherShots.clear();
     this.spawnRoom();
     this.captureRoomEntrySnapshot();
     // Solo may reconcile saved gear before either gameplay or its HUD sees the entry.
@@ -239,6 +251,7 @@ export class GameEngine {
     this.state.exitHintCount = 0;
     this.roomAnnouncedClear = false;
     this.enemyWindups.clear();
+    this.boneArcherShots.clear();
     this.lastTime = performance.now();
     this.lastUiEmitTime = this.lastTime;
     this.spawnRoom();
@@ -258,6 +271,8 @@ export class GameEngine {
     // that pre-death work can consume the entire <=2000 ms presentation acceptance window.
     if (this.enterGameOverIfLethal()) return;
 
+    const previousX = this.state.player.x;
+    const previousY = this.state.player.y;
     this.updatePlayer(dt, timestamp);
     this.updateEnemies(dt, timestamp);
 
@@ -267,16 +282,22 @@ export class GameEngine {
     // the synchronous gameover handoff.
     if (this.enterGameOverIfLethal()) return;
 
-    this.updateEffects(dt);
+    this.updateEffects(dt, timestamp, previousX, previousY);
+    if (this.enterGameOverIfLethal()) return;
     this.updateParticles(dt);
     if (this.state.damageNumbers.length > 32) this.state.damageNumbers.splice(0, this.state.damageNumbers.length - 32);
     if (this.state.particles.length > 120) this.state.particles.splice(0, this.state.particles.length - 120);
-    if (this.state.effects.length > 64) this.state.effects.splice(0, this.state.effects.length - 64);
+    if (this.state.effects.length > 64) {
+      for (const effect of this.state.effects.splice(0, this.state.effects.length - 64)) {
+        this.boneArcherShots.delete(effect.id);
+      }
+    }
     this.updateRoomFlow(timestamp);
     this.state.camera.x = this.state.player.x + 16;
     this.state.camera.y = this.state.player.y + 16;
 
-    if (timestamp - this.lastUiEmitTime >= UI_EMIT_MS) {
+    if (this.boneArcherWarningChanged || timestamp - this.lastUiEmitTime >= UI_EMIT_MS) {
+      this.boneArcherWarningChanged = false;
       this.lastUiEmitTime = timestamp;
       this.emit();
     }
@@ -549,8 +570,27 @@ export class GameEngine {
 
   private resolveEnemyAttack(enemy: Enemy, windup: EnemyWindup, time: number): void {
     const p = this.state.player;
-    const attackFromX = enemy.x + enemy.width / 2;
-    const attackFromY = enemy.y + enemy.height / 2;
+    const lane = windup.lane;
+    const exNow = enemy.x + enemy.width / 2;
+    const eyNow = enemy.y + enemy.height / 2;
+    if (lane) {
+      this.removeBoneArcherWarning(enemy);
+      // Separation can move the caster during a windup; never retarget a locked shot.
+      if (Math.hypot(exNow - lane.x, eyNow - lane.y) > 8 || lane.length <= 1) {
+        enemy.boneArcherAim = { angle:lane.angle, startedAt:enemy.lastAttackTime, holdUntil:time, canceled:true };
+        return;
+      }
+      const id = `shot-bone-lane-${time}-${enemy.id}`;
+      this.boneArcherShots.set(id, { lane, releasedAt: time, attack: enemy.attack, index: windup.index, spent: false });
+      this.state.effects.push({
+        id, x: lane.x, y: lane.y, radius: 5, maxRadius: lane.length,
+        color: '#ffc66b', lifeTime: 0, maxLifeTime: Math.max(110,Math.round(lane.length/420*1000)),
+        type: 'beam', angle: lane.angle, width: 5, element: 'normal', fromEnemyId: enemy.id,
+      });
+      return;
+    }
+    const attackFromX = exNow;
+    const attackFromY = eyNow;
     const attackTargetX = p.x + 16;
     const attackTargetY = p.y + 16;
     const dist = Math.hypot(attackTargetX - attackFromX, attackTargetY - attackFromY);
@@ -573,23 +613,37 @@ export class GameEngine {
       } else if (dist > windup.range * 1.18) return;
     }
 
-    if (time <= p.invincibleUntil) return;
-    const raw = enemy.attack - p.defense + Math.floor(Math.random() * 3);
+    this.applyEnemyHit(enemy.attack, windup.index, windup.archetype === 'dragon', time);
+  }
+
+  private applyEnemyHit(attack: number, index: number, boss: boolean, time: number, invulnerabilityTime = time, hitId = `hit-${time}-${index}`): void {
+    const p = this.state.player;
+    if (invulnerabilityTime <= p.invincibleUntil || p.hp <= 0) return;
+    const raw = attack - p.defense + Math.floor(Math.random() * 3);
     const damage = Math.max(1, raw);
     p.hp -= damage;
     p.lastHitTime = time;
     if (skillRank(this.state.runSkills, 'defense') > 0) p.lastGuardTime = time;
     this.state.damageNumbers.push({
-      id: `hit-${time}-${windup.index}`,
+      id: hitId,
       x: p.x + 16 + (Math.random() - 0.5) * 14,
       y: p.y - 8,
       value: `-${damage}`,
       color: '#e34b43',
       lifeTime: 0,
       maxLifeTime: 800,
-      scale: windup.archetype === 'dragon' ? 1.35 : 1.1,
+      scale: boss ? 1.35 : 1.1,
     });
-    this.state.particles.push(...makeHitSpark(p.x + 16, p.y + 16, skillRank(this.state.runSkills, 'defense') >= 2 ? '#83d6af' : '#ff453f', windup.archetype === 'dragon' ? 12 : 7));
+    this.state.particles.push(...makeHitSpark(p.x + 16, p.y + 16, skillRank(this.state.runSkills, 'defense') >= 2 ? '#83d6af' : '#ff453f', boss ? 12 : 7));
+  }
+
+  private removeBoneArcherWarning(enemy: Enemy): void {
+    const id = `telegraph-bone-lane-${enemy.lastAttackTime}-${enemy.id}`;
+    const index=this.state.effects.findIndex(effect => effect.id===id);
+    if(index>=0){
+      this.state.effects.splice(index,1);
+      this.boneArcherWarningChanged = true;
+    }
   }
 
   private updateEnemies(dt: number, time: number): void {
@@ -608,6 +662,7 @@ export class GameEngine {
       }
 
       if (enemy.hp <= 0) {
+        if(this.enemyWindups.get(enemy.id)?.lane)this.removeBoneArcherWarning(enemy);
         this.enemyWindups.delete(enemy.id);
         if (!enemy.isDead) this.beginEnemyDeath(enemy, time);
         if (time - enemy.deathTime >= (enemy.deathDuration ?? NORMAL_DEATH_MS)) this.state.enemies.splice(i, 1);
@@ -648,21 +703,30 @@ export class GameEngine {
         enemy.nextAttackTime = time + plan.attackDelay + windupMs;
         enemy.lastAttackTime = time;
         enemy.state = 'attack';
-        this.enemyWindups.set(enemy.id, { hitAt: time + windupMs, range: plan.attackRange, archetype, index: i });
         const ex = enemy.x + enemy.width / 2;
         const ey = enemy.y + enemy.height / 2;
+        const lane = this.equipmentMode === 'solo' && enemy.enemyFamilyId === 'bone-archer'
+          ? lockBoneArcherLane(ex, ey, playerCenterX, playerCenterY, plan.attackRange,
+              (x, y) => this.shotPathBlocked(ex,ey,x,y,0.08))
+          : undefined;
+        this.enemyWindups.set(enemy.id, { hitAt: time + windupMs, range: plan.attackRange, archetype, index: i, ...(lane ? { lane } : {}) });
+        if(lane){
+          enemy.boneArcherAim = { angle:lane.angle, startedAt:time, holdUntil:time+windupMs+220 };
+          this.boneArcherWarningChanged = true;
+        }
         const warningColor = archetype === 'dragon' ? (this.state.floor === 50 ? '#765cff' : '#ff633d') : archetype === 'guardian' ? '#e8a45d' : '#e6c987';
         const room10RangeWarning = this.state.floor === 10 && enemy.enemyType === 'boss';
         this.state.effects.push({
-          id: `telegraph-${room10RangeWarning ? 'room10-range-' : ''}${time}-${enemy.id}`,
+          id: `telegraph-${lane ? 'bone-lane-' : room10RangeWarning ? 'room10-range-' : ''}${time}-${enemy.id}`,
           x: ex,
           y: ey,
           radius: 0,
-          maxRadius: room10RangeWarning ? plan.attackRange * 1.18 : Math.max(30, plan.attackRange * 0.58),
+          maxRadius: lane?.length ?? (room10RangeWarning ? plan.attackRange * 1.18 : Math.max(30, plan.attackRange * 0.58)),
           color: warningColor,
           lifeTime: 0,
           maxLifeTime: windupMs,
-          type: 'circle',
+          type: lane ? 'beam' : 'circle',
+          ...(lane ? { angle: lane.angle, width: lane.halfWidth*2, fromEnemyId: enemy.id } : {}),
           element: archetype === 'dragon' ? (this.state.floor === 50 ? 'arcane' : 'fire') : 'normal',
         });
       }
@@ -809,6 +873,7 @@ export class GameEngine {
     this.state.exitHintCount = 0;
     this.roomAnnouncedClear = false;
     this.enemyWindups.clear();
+    this.boneArcherShots.clear();
     this.spawnRoom();
     this.state.status = 'levelup';
     this.saveNow(completedChapter ? 'chapter-complete' : 'room-complete');
@@ -827,6 +892,7 @@ export class GameEngine {
     this.state.roomClearReady = false;
     this.state.roomClearAt = 0;
     this.enemyWindups.clear();
+    this.boneArcherShots.clear();
 
     if (isBossRoom(room)) {
       const bossPoint = getRoomSpawnPoints(room)[0];
@@ -869,7 +935,7 @@ export class GameEngine {
     return this.state.enemies.filter(enemy => enemy.hp > 0 && !enemy.isDead);
   }
 
-  private updateEffects(dt: number): void {
+  private updateEffects(dt: number, time: number, previousX: number, previousY: number): void {
     for (let i = this.state.damageNumbers.length - 1; i >= 0; i--) {
       const damage = this.state.damageNumbers[i];
       damage.lifeTime += dt;
@@ -878,8 +944,59 @@ export class GameEngine {
     }
     for (let i = this.state.effects.length - 1; i >= 0; i--) {
       const effect = this.state.effects[i];
+      if (effect.fromEnemyId && effect.id.startsWith('telegraph-bone-lane-')) {
+        const windup = this.enemyWindups.get(effect.fromEnemyId);
+        if (windup?.lane) {
+          // A warning starts when aiming starts. Do not spend the already elapsed
+          // render frame on a newly spawned warning; let resolution own removal.
+          effect.lifeTime = Math.max(0, Math.min(effect.maxLifeTime, time - (windup.hitAt - effect.maxLifeTime)));
+        } else {
+          this.state.effects.splice(i, 1);
+          this.boneArcherWarningChanged = true;
+        }
+        continue;
+      }
+      const shot = this.boneArcherShots.get(effect.id);
+      if (shot) {
+        if (shot.spent) {
+          this.boneArcherShots.delete(effect.id);
+          this.state.effects.splice(i, 1);
+          continue;
+        }
+        // A newly released arrow has not traveled during the frame that created it.
+        if (shot.releasedAt === time) continue;
+        const { lane } = shot;
+        const p = this.state.player;
+        const nextAge = Math.min(effect.maxLifeTime, effect.lifeTime + dt);
+        // Only interpolate up to the exact expiry within a long frame.
+        const portion = dt > 0 ? (nextAge - effect.lifeTime) / dt : 0;
+        const x0 = previousX + 16, y0 = previousY + 16;
+        const x1 = x0 + (p.x - previousX) * portion, y1 = y0 + (p.y - previousY) * portion;
+        const forward = (x: number, y: number) => (x - lane.x) * lane.dx + (y - lane.y) * lane.dy;
+        const gap0 = forward(x0, y0) - lane.length * effect.lifeTime / effect.maxLifeTime;
+        const gap1 = forward(x1, y1) - lane.length * nextAge / effect.maxLifeTime;
+        // Solve for the crossing across the simulation step, even when a frame is late.
+        if (gap0 > 0 && gap1 <= 0) {
+          const cross = gap0 / (gap0 - gap1);
+          const hitX = x0 + (x1 - x0) * cross, hitY = y0 + (y1 - y0) * cross;
+          // Use the time the projectile crossed the player, not the end of a delayed frame.
+          // An accepted dash protects its whole swept movement in this simulation step.
+          const hitTime = p.lastDodgeTime === time ? time : time - dt + (nextAge - effect.lifeTime) * cross;
+          if (isInsideBoneArcherLane(lane, hitX, hitY)
+              && !this.shotPathBlocked(lane.x, lane.y, hitX, hitY, 0.08)
+              && hitTime > p.invincibleUntil && p.hp > 0) {
+            effect.lifeTime += (nextAge - effect.lifeTime) * cross;
+            shot.spent = true;
+            this.applyEnemyHit(shot.attack, shot.index, false, time, hitTime, `hit-${effect.id}`);
+            continue;
+          }
+        }
+      }
       effect.lifeTime += dt;
-      if (effect.lifeTime >= effect.maxLifeTime) this.state.effects.splice(i, 1);
+      if (effect.lifeTime >= effect.maxLifeTime) {
+        this.boneArcherShots.delete(effect.id);
+        this.state.effects.splice(i, 1);
+      }
     }
   }
 

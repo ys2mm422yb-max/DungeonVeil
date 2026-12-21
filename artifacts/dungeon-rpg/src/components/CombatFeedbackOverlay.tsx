@@ -203,7 +203,7 @@ export function CombatFeedbackOverlay({ gameState }: { gameState: GameState }) {
   }, [gameState]);
 
   const dangerMarkers = useMemo(() => gameState.effects
-    .filter(effect => (effect.id.startsWith('telegraph-') && !effect.id.startsWith('telegraph-inner-')) || effect.id.startsWith('rune-warning-'))
+    .filter(effect => (effect.id.startsWith('telegraph-') && !effect.id.startsWith('telegraph-inner-') && !effect.id.startsWith('telegraph-bone-lane-')) || effect.id.startsWith('rune-warning-'))
     .slice(-14)
     .flatMap<DangerMarker>(effect => {
       const projected = projectWorld(gameState, effect.x, effect.y, 0.08);

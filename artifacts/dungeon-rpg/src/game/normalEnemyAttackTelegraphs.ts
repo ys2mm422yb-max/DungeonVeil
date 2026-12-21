@@ -3,7 +3,7 @@ import { enemyVisualProfile } from './enemyRegionalIdentity';
 import type { GameEngine } from './runEngine';
 import { installMageRangedCombat } from './mageRangedCombat';
 
-type EnemyWindup = { hitAt: number; range: number; archetype: string; index: number };
+type EnemyWindup = { hitAt: number; range: number; archetype: string; index: number; lane?: unknown };
 type PatchedEngine = {
   updateEnemies: (dt: number, time: number) => void;
   enemyWindups: Map<string, EnemyWindup>;
@@ -30,7 +30,7 @@ function isRangerRole(engine: GameEngine, enemy: Enemy): boolean {
 function captureResolvingRangerShots(engine: GameEngine, runtime: PatchedEngine, time: number): ResolvingRangerShot[] {
   const shots: ResolvingRangerShot[] = [];
   for (const [enemyId, windup] of runtime.enemyWindups) {
-    if (time < windup.hitAt) continue;
+    if (time < windup.hitAt || windup.lane) continue;
     const enemy = engine.state.enemies.find(candidate => candidate.id === enemyId);
     if (!enemy || enemy.isDead || enemy.hp <= 0 || !isRangerRole(engine, enemy)) continue;
     shots.push({ enemyId, windup });
@@ -111,7 +111,7 @@ export function installNormalEnemyAttackTelegraphs(engine: GameEngine): () => vo
       const windup = runtime.enemyWindups.get(enemy.id);
       if (!windup) continue;
       (enemy as AttackTimingEnemy).attackResolveAt = windup.hitAt;
-      applyFamilyTelegraph(engine, enemy, windup);
+      if (!windup.lane) applyFamilyTelegraph(engine, enemy, windup);
     }
   };
   const disposeMageRangedCombat = installMageRangedCombat(engine);

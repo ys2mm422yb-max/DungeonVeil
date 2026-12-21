@@ -59,6 +59,7 @@ export interface Enemy extends Entity {
   type: 'enemy';
   enemyType: EnemyType;
   enemyFamilyId?: EnemyFamilyId;
+  boneArcherAim?: { angle:number; startedAt:number; holdUntil:number; canceled?:boolean };
   enemyCombatRole?: EnemyCombatRole;
   enemyAttackPattern?: EnemyAttackPattern;
   enemyTelegraph?: EnemyTelegraph;
