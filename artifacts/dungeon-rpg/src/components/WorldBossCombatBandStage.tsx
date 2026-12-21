@@ -31,7 +31,7 @@ export function WorldBossCombatBandStage({ engineRef, onReady, onLoadError }: Pr
   }, [onLoadError]);
 
   return <div data-testid="worldboss-combat-band" className="pointer-events-none fixed inset-0 overflow-hidden bg-[#151116]">
-    <WorldBossCohesiveStage engineRef={engineRef} onReady={onReady} />
+    <WorldBossCohesiveStage engineRef={engineRef} onReady={onReady} onLoadError={onLoadError} />
     <WorldBossRitualHallFrame />
     <WorldBossMobileArenaGuard engineRef={engineRef} />
     <WorldBossBalanceBridgeV4 engineRef={engineRef} />
