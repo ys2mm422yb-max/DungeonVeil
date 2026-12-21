@@ -2,10 +2,12 @@
 
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
 
 const START = '<!-- full-game-regression-selection:start -->';
 const END = '<!-- full-game-regression-selection:end -->';
-const MODES = new Set(['omit', 'smoke', 'full']);
+const MODES = new Set(['omit', 'smoke', 'focused', 'full']);
 const BINDING_CONCLUSIONS = new Set([
   'action_required',
   'cancelled',
@@ -66,7 +68,7 @@ function parseSelection(body) {
   if (end <= start) return { status: 'invalid', requested: null };
   const block = body.slice(start + START.length, end);
   const modeMatches = [
-    ...block.matchAll(/### Requested Full Game Regression mode\s*\n\s*`(omit|smoke|full)`/gi),
+    ...block.matchAll(/### Requested Full Game Regression mode\s*\n\s*`(omit|smoke|focused|full)`/gi),
   ];
   const rationaleMatch = block.match(
     /### Selection rationale\s*\n([\s\S]*?)(?=\n### |$)/i,
@@ -111,7 +113,7 @@ function parseBindingHistory(text) {
   return { status: 'clear', conclusions };
 }
 
-function resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindingHistory }) {
+function resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindingHistory, focusBlob }) {
   if (eventName !== 'pull_request') {
     return { requested: null, resolved: 'full', reasons: ['non_pull_request_full'] };
   }
@@ -139,6 +141,25 @@ function resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindi
       requested: 'smoke',
       resolved: draft ? 'smoke' : 'full',
       reasons: [draft ? 'explicit_draft_smoke' : 'ready_pr_requires_full'],
+    };
+  }
+
+  if (selection.requested === 'focused') {
+    // The first focused lane is intentionally exact, not a path-prefix waiver.
+    // Shared code, other tests or the release machinery itself always fall back.
+    const target = 'artifacts/dungeon-rpg/src/components/WorldBossBattleScreenV4.tsx';
+    const domains = adaptivePlan.domains.split(',').map(d => d.trim().toLowerCase());
+    // Current known failed lifecycle payload must stay full even if another PR republishes it.
+    const rejectedBlob = 'f89734164729ea1f253f1e3820b9891721f8da9f';
+    const trustedBlob = typeof focusBlob === 'string' && /^[a-f0-9]{40}$/.test(focusBlob) && focusBlob !== rejectedBlob;
+    const eligible = trustedBlob && changedFiles.length === 1 && changedFiles[0] === target
+      && ['medium', 'high'].includes(adaptivePlan.risk)
+      && domains.includes('boss')
+      && domains.every(d => ['boss', 'gameplay', 'lifecycle', 'touch', 'layout', 'localization'].includes(d));
+    return {
+      requested: 'focused',
+      resolved: eligible ? 'focused' : fallback,
+      reasons: [eligible ? 'exact_worldboss_component_only' : 'focused_scope_not_allowlisted_fail_closed'],
     };
   }
 
@@ -233,6 +254,20 @@ function selfTest() {
   expectResolution({ ...base, eventName: 'push', changedFiles: [] }, 'full', 'target push');
   expectResolution({ ...base, eventName: 'workflow_dispatch', changedFiles: [] }, 'full', 'manual run');
 
+  const focused = {...base, draft:false, body:selectionBlock('focused'), focusBlob:'e'.repeat(40),
+    adaptivePlan:{status:'valid',risk:'high',domains:'boss, gameplay, lifecycle'},
+    changedFiles:['artifacts/dungeon-rpg/src/components/WorldBossBattleScreenV4.tsx']};
+  expectResolution(focused,'focused','isolated World Boss Ready scope');
+  expectResolution({...focused,draft:true},'focused','isolated World Boss Draft scope');
+  expectResolution({...focused,changedFiles:[...focused.changedFiles,'artifacts/dungeon-rpg/src/game/runEngine.ts']},'full','shared gameplay forces full');
+  expectResolution({...focused,changedFiles:[...focused.changedFiles,'docs/ADAPTIVE_TEST_POLICY.md']},'full','policy itself forces full');
+  expectResolution({...focused,adaptivePlan:{...focused.adaptivePlan,domains:'boss, cloud'}},'full','cloud change forces full');
+  expectResolution({...focused,adaptivePlan:{...focused.adaptivePlan,risk:'critical'}},'full','critical forces full');
+  expectResolution({...focused,bindingHistory:{status:'binding',conclusions:['timed_out']}},'full','known red cannot be focused');
+  expectResolution({...focused,bindingHistory:{status:'unknown',conclusions:['unknown']}},'full','missing history cannot be focused');
+  expectResolution({...focused,focusBlob:undefined},'full','unknown blob cannot be focused');
+  expectResolution({...focused,focusBlob:'f89734164729ea1f253f1e3820b9891721f8da9f'},'full','known red payload survives branch and PR identity changes');
+  expectResolution({...focused,eventName:'push'},'full','target broad remains');
   const changedFiles = canonicalChangedFiles(['docs/z.md', 'docs/a.md']);
   const resolution = expectResolution({ ...base, changedFiles }, 'omit', 'deterministic receipt');
   const receiptA = makeReceipt({
@@ -260,6 +295,8 @@ function selfTest() {
     "needs.fgr-plan.outputs.mode != 'omit'",
     "needs.fgr-plan.outputs.mode == 'smoke'",
     "needs.fgr-plan.outputs.mode == 'full'",
+    "needs.fgr-plan.outputs.mode == 'focused'",
+    'focused-worldboss-evidence-',
     'full-game-regression-selection-${{ github.event.pull_request.head.sha || github.sha }}',
   ]) {
     if (!workflow.includes(contract)) throw new Error(`FGR workflow selection contract missing: ${contract}`);
@@ -267,6 +304,55 @@ function selfTest() {
   console.log('Adaptive Full Game Regression selector self-test passed.');
 }
 
+function verifyFocusedEvidence(){
+  const profile=arg('--project'),reportPath=arg('--report'),out=arg('--evidence-dir');
+  assert(['iphone-webkit','android-chromium','ipad-portrait-webkit','android-tablet-chromium'].includes(profile));
+  const report=JSON.parse(fs.readFileSync(reportPath,'utf8'));
+  assert.deepEqual([report.stats.expected,report.stats.unexpected,report.stats.skipped,report.stats.flaky],[1,0,0,0]);
+  assert.deepEqual(report.errors,[]);
+  function specs(suites){return suites.flatMap(s=>[...s.specs??[],...specs(s.suites??[])]);}
+  const rows=specs(report.suites);
+  assert.equal(rows.length,1);
+  assert.equal(path.basename(rows[0].file),'worldboss-block1.spec.mjs');
+  assert.equal(rows[0].title,'world boss loads the original FBX and accepts movement plus dash');
+  assert.equal(rows[0].tests.length,1);
+  const t=rows[0].tests[0];assert.equal(t.projectName,profile);assert.equal(t.expectedStatus,'passed');assert.equal(t.status,'expected');
+  assert.equal(t.results.length,1);const r=t.results[0];assert.equal(r.retry,0);assert.equal(r.status,'passed');
+  const shots=r.attachments.filter(a=>a.name==='worldboss-block1-ready.png'&&a.contentType==='image/png');
+  assert.equal(shots.length,1,'original arena screenshot required');
+  const shot=shots[0];
+  let png;
+  if(shot.path){
+    const base=fs.realpathSync(path.dirname(reportPath));
+    const actual=fs.realpathSync(shot.path);
+    assert(actual.startsWith(base+path.sep),'attachment must be in the original test output');
+    png=fs.readFileSync(actual);
+  } else {
+    assert(typeof shot.body==='string'&&shot.body.length>0);
+    png=Buffer.from(shot.body,'base64');
+  }
+  assert(png.length>4000,'arena evidence must not be empty');
+  assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+  assert.equal(png.subarray(12,16).toString(),'IHDR');
+  assert(png.readUInt32BE(16)>0&&png.readUInt32BE(20)>0);
+  const checkout=arg('--checkout'),indexHash=arg('--served-index-sha');
+  assert.match(checkout,/^[a-f0-9]{40}$/);assert.match(indexHash,/^[a-f0-9]{64}$/);
+  assert.equal(report.config.metadata.gitCommit.hash,checkout);
+  assert.equal(report.config.metadata.ci.commitHash,checkout);
+
+  fs.mkdirSync(out,{recursive:false});
+  fs.writeFileSync(path.join(out,'worldboss-block1-ready.png'),png,{flag:'wx'});
+  fs.copyFileSync(reportPath,path.join(out,'full-game-results.json'),fs.constants.COPYFILE_EXCL);
+  fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({
+    profile,checkout,indexHash,caseId:rows[0].id,reportSha256:createHash('sha256').update(fs.readFileSync(reportPath)).digest('hex'),
+    screenshotSha256:createHash('sha256').update(png).digest('hex')
+  },null,2),{flag:'wx'});
+}
+
+if(process.argv.includes('--verify-focused-evidence')){
+  verifyFocusedEvidence();
+  process.exit(0);
+}
 if (process.argv.includes('--self-test')) {
   selfTest();
   process.exit(0);
@@ -308,7 +394,7 @@ const adaptivePlan = adaptivePlanFile
 const bindingHistory = bindingHistoryFile
   ? parseBindingHistory(fs.readFileSync(bindingHistoryFile, 'utf8'))
   : { status: eventName === 'pull_request' ? 'unknown' : 'not_applicable', conclusions: [] };
-const resolution = resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindingHistory });
+const resolution = resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindingHistory, focusBlob:arg('--focus-blob') });
 const receipt = makeReceipt({ eventName, baseSha, headSha, draft, changedFiles, adaptivePlan, bindingHistory, resolution });
 
 fs.writeFileSync(output, `${resolution.resolved}\n`);

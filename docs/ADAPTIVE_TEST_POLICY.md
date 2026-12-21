@@ -82,12 +82,21 @@ The executable selector, not prose alone, makes the final decision:
 - `omit` is allowed only when the canonical adaptive-plan validator passes, GitHub-derived exact base/head changed files are non-empty and every file matches the narrow selector allowlist, and the trusted Full Game Regression history lookup reports no failed, cancelled, timed-out, stale, or action-required run for the PR.
 - Missing, duplicated, malformed, contradictory, placeholder, or understated declarations fail closed to the historical Draft/Ready breadth.
 - An unavailable, incomplete, or ambiguous binding-history lookup fails closed. A historically relevant red, cancelled, stale, or missing gate remains mandatory after a fix.
-- Runtime, UI, gameplay, renderer, WebGL, assets, browser specs/configuration, shared build/dependency files, workflow files, selector files, and validator/policy files fail closed to browser coverage. Draft PRs receive the two-phone smoke; Ready PRs receive the complete four-device portrait regression.
+- Out-of-scope runtime, UI, gameplay, renderer, WebGL, assets, browser specs/configuration, shared build/dependencies, workflow, selector and validator/policy changes fail closed. Draft PRs get the existing two-phone smoke and Ready PRs get the full four-device regression unless the focused allowlist below applies.
 - Target-branch pushes and manual executions remain complete four-device runs.
 - A successful `omit` produces a small exact-head JSON receipt containing the canonical base/head SHAs, resolved mode, reasons, adaptive-plan result, binding history, sorted changed-file list, and SHA-256 digest. It must not execute package installation, typecheck, production build, asset/social/room audits, Playwright installation, or browser jobs.
 - The permanent selector self-test includes known safe contract-only shapes plus adversarial runtime, UI, asset, browser, shared-build, self-change, malformed-metadata, invalid-plan, binding-failure, and unknown-history fixtures.
 
 Changing the selector or its workflow is itself critical workflow scope and can never use `omit`. A real safe-omit receipt must come from a later unchanged selector head on a genuinely allowlisted PR; fixture output is not a substitute for that live receipt.
+
+### Smallest sufficient pre-merge tests
+
+Pick the smallest automated coverage that proves the defect and affected behavior; do not capture unrelated rooms to satisfy a narrow change. Before widening an existing selector ask which shared path the diff can plausibly break. Do not repeatedly rerun the same timeout without a new comparison. A one-room fix covers that room and relevant entrance/exit transitions (for example 40→41→42). Several named rooms cover those rooms and affected transitions only. Run the entire room sweep only for plausible run-wide impact (such as common renderer, enemy AI, combat, and room transitions) or separate full certification.
+
+- A fresh PR may request `focused` in the exact FGR selection block. The first allowlisted shape is only `WorldBossBattleScreenV4.tsx`, with valid medium/high boss plan, no shared renderer/backend/auth/economy/dependency files and confirmed unblocked history. For the known timed-out #544 payload, an identical component blob remains full even on a different PR. Renaming or relabeling unfinished work never resets its binding failure; changed failure lineage needs independent disposition before it can request focused. Declare the mode before opening or before promotion to Ready; a description-only edit is not evidence that CI ran again. The focused FGR job runs the existing World Boss scene/load, movement and dash check on all four portraits, not the Solo room tour.
+- FGR smoke is supplementary: add or cite a passing direct test of the actual change (for example mid-fight refresh, timer, reservation or result) and the minimum necessary affected-path or other selected gates. Neither the focused smoke nor changing the policy waives an unfinished check, substitutes for actual lifecycle proof or transfers proof to a different build.
+- Release-path policy/CI edits, shared/global logic, unknown scope/history, and binding failures do not qualify. A new lane cannot retroactively clear already failed Ready evidence.
+- Keep broad regression on existing target verification/manual runs and in the final certification; use scheduled suites for extra room/asset sweeps instead of adding arbitrary rooms to unrelated fresh PRs. Reuse an existing coverage mechanism, do not add a competing scheduler.
 
 ## GitHub and Supabase maintenance
 
