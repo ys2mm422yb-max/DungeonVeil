@@ -84,7 +84,7 @@ function traceTiming(trace) {
   };
 }
 
-function acceptsPhoneAttackProof(trace) {
+function acceptsPostDeathAttackProof(trace) {
   const proof = trace.postDeathAttackInput;
   const lethalAt = trace.preEmitDeathBoundary?.transitionStartedAt;
   return proof?.version === 1 && proof.key === 'Space'
@@ -95,8 +95,8 @@ function acceptsPhoneAttackProof(trace) {
 }
 
 function validateTrace(trace, project) {
-  if (project === 'android-chromium' && !acceptsPhoneAttackProof(trace)) {
-    fail('Android phone trace must prove the same observed attack marker before and after Space, no later than death');
+  if (!acceptsPostDeathAttackProof(trace)) {
+    fail('Android trace must prove the same observed attack marker before and after Space, no later than death');
   }
   if (trace.project !== project) fail(`trace project ${trace.project ?? '<missing>'} does not match ${project}`);
   const timing = traceTiming(trace);
@@ -208,7 +208,7 @@ export async function prepareEvidence(options) {
       terminalRenderFrames: traceJson.terminalRenderFrames,
       postDeathAttackObservedMs: traceJson.postDeathAttackObservedMs,
       postDeathAttackBlocked: traceJson.postDeathAttackBlocked,
-      ...(project === 'android-chromium' ? { postDeathAttackInput: traceJson.postDeathAttackInput } : {}),
+      postDeathAttackInput: traceJson.postDeathAttackInput,
     },
     files,
   };
@@ -226,7 +226,7 @@ async function selfTest() {
     const project = 'android-tablet-chromium';
     const video = path.join(testOutput, 'video.webm');
     await fs.writeFile(video, Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
-    const trace = { project, deathSequence: 'settled', deathSequenceStates: ['settling', 'settled'], visualSettleDeadlineMs: 1_100, semanticDeathSequenceCommittedAt: 2_200, rendererDeathState: 'active', terminalRenderMode: 'frozen-final-pose', terminalRenderFrames: 1, after: { status: 'gameover', hp: 0 }, postDeathAttackObservedMs: 750, postDeathAttackBlocked: true };
+    const trace = { project, deathSequence: 'settled', deathSequenceStates: ['settling', 'settled'], visualSettleDeadlineMs: 1_100, semanticDeathSequenceCommittedAt: 2_200, rendererDeathState: 'active', terminalRenderMode: 'frozen-final-pose', terminalRenderFrames: 1, after: { status: 'gameover', hp: 0, playerLastAttackTime: 800 }, preEmitDeathBoundary: { transitionStartedAt: 1100 }, postDeathAttackInput: { version: 1, key: 'Space', beforeAttackAt: 800, afterAttackAt: 800 }, postDeathAttackObservedMs: 750, postDeathAttackBlocked: true };
     await fs.writeFile(path.join(testOutput, `player-death-solo-${project}.trace.json`), JSON.stringify(trace));
     await fs.writeFile(path.join(testOutput, `player-death-solo-${project}.png`), Buffer.concat([PNG_SIGNATURE, Buffer.alloc(16)]));
     const reportPath = path.join(resultsRoot, 'full-game-results.json');
@@ -246,6 +246,12 @@ async function selfTest() {
       try { await prepareEvidence({ ...options, 'output-root': path.join(root, `${STAGING_PREFIX}-${label}`) }); } catch { rejected = true; }
       if (!rejected) fail(`negative self-test was accepted: ${label}`);
     };
+    const writeTrace = value => fs.writeFile(path.join(testOutput, `player-death-solo-${project}.trace.json`), JSON.stringify(value));
+    await reject('missing-attack-proof', () => writeTrace({ ...trace, postDeathAttackInput: undefined }));
+    await reject('changed-attack', () => writeTrace({ ...trace, postDeathAttackInput: { ...trace.postDeathAttackInput, beforeAttackAt: 799 } }));
+    await reject('attack-after-death', () => writeTrace({ ...trace, preEmitDeathBoundary: { transitionStartedAt: 799 } }));
+    await reject('attack-string', () => writeTrace({ ...trace, postDeathAttackInput: { ...trace.postDeathAttackInput, beforeAttackAt: '800' } }));
+    await reject('short-attack-window', () => writeTrace({ ...trace, postDeathAttackObservedMs: 749 }));
     await reject('timing', async () => fs.writeFile(path.join(testOutput, `player-death-solo-${project}.trace.json`), JSON.stringify({ ...trace, visualSettleDeadlineMs: 2_001 })));
     await fs.writeFile(path.join(testOutput, `player-death-solo-${project}.trace.json`), JSON.stringify(trace));
     const outsideVideo = path.join(root, 'outside.webm');

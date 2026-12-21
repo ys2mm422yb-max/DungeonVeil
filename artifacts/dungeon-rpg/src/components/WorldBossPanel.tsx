@@ -181,6 +181,23 @@ export function WorldBossPanel({ language, saveData, onOpenOnline }: Props) {
 
   const handleStartBattle = useCallback(async () => {
     if (!boss || attemptBusy) return;
+
+    // Don't reserve a limited attempt when this browser cannot create a WebGL2 context.
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 1;
+    let graphicsAvailable = false;
+    try {
+      const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || navigator.maxTouchPoints > 1;
+      const gl = probe.getContext('webgl2', { alpha: false, antialias: !mobile, powerPreference: 'high-performance' });
+      graphicsAvailable = Boolean(gl && !gl.isContextLost());
+      try { gl?.getExtension('WEBGL_lose_context')?.loseContext(); } catch {}
+    } catch {}
+    if (!graphicsAvailable) {
+      setError(de
+        ? 'Die 3D-Grafik konnte nicht gestartet werden. Es wurde kein neuer Versuch reserviert.'
+        : '3D graphics could not start. No new attempt was reserved.');
+      return;
+    }
     setAttemptBusy(true);
     setError('');
     try {
