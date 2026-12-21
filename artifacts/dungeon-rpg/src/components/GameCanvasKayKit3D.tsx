@@ -636,13 +636,29 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         let visual = circleVisuals.get(effect.id);
         if (!visual) {
           visual = new THREE.Group();
+          const nexusWarning = state.floor === 100
+            && effect.id.startsWith('veil-nexus-100-')
+            && effect.id.endsWith('-warning');
           const ring = new THREE.Mesh(
-            new THREE.RingGeometry(0.72, 1, IS_ANDROID ? 20 : 32),
-            new THREE.MeshBasicMaterial({ color: effect.color, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending }),
+            new THREE.RingGeometry(nexusWarning ? 0.88 : 0.72, 1, IS_ANDROID ? 20 : 32),
+            new THREE.MeshBasicMaterial({ color: effect.color, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false, depthTest: false,
+              blending: nexusWarning ? THREE.NormalBlending : THREE.AdditiveBlending, toneMapped: !nexusWarning }),
           );
           ring.rotation.x = -Math.PI / 2;
           ring.renderOrder = 12;
           visual.add(ring);
+          if (nexusWarning) {
+            // The circle is the hit boundary; the contracting diamond marks the windup.
+            const rune = new THREE.Mesh(
+              new THREE.RingGeometry(0.9, 1, 4),
+              new THREE.MeshBasicMaterial({ color: '#f0dfff', transparent: true, opacity: 0.88,
+                side: THREE.DoubleSide, depthWrite: false, depthTest: false, toneMapped: false }),
+            );
+            rune.rotation.x = -Math.PI / 2;
+            rune.renderOrder = 13;
+            visual.add(rune);
+            visual.userData.nexusRune = rune;
+          }
           if (!IS_MOBILE && (effect.element === 'fire' || effect.element === 'arcane')) {
             const light = new THREE.PointLight(effect.color, effect.element === 'fire' ? 5 : 3.6, 5, 2);
             light.position.y = 0.5;
@@ -655,10 +671,14 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         }
         const progress = Math.max(0, Math.min(1, effect.lifeTime / effect.maxLifeTime));
         const showFullHitRadius = effect.id.startsWith('telegraph-room10-range-');
-        const scale = Math.max(0.05, effect.maxRadius / TILE * (showFullHitRadius ? 1 : progress));
+        const rune = visual.userData.nexusRune;
+        const radius = effect.maxRadius / TILE;
+        const scale = rune ? radius : Math.max(0.05, radius * (showFullHitRadius ? 1 : progress));
         visual.position.set(mapX(state, effect.x), 0.095, mapZ(state, effect.y));
         visual.scale.setScalar(scale);
-        visual.userData.ring.material.opacity = showFullHitRadius ? 0.76 : Math.max(0, 0.9 * (1 - progress));
+        visual.userData.ring.material.opacity = rune ? 0.72 + progress * 0.2
+          : showFullHitRadius ? 0.76 : Math.max(0, 0.9 * (1 - progress));
+        if (rune) rune.scale.setScalar(0.8 - progress * 0.4);
         if (visual.userData.light) visual.userData.light.intensity = (effect.element === 'fire' ? 5 : 3.6) * (1 - progress);
       }
     };
