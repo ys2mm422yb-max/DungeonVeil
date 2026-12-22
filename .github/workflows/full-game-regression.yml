@@ -13,6 +13,8 @@ on:
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
+      - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
       - 'docs/ADAPTIVE_TEST_POLICY.md'
@@ -24,6 +26,8 @@ on:
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
+      - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
       - 'docs/ADAPTIVE_TEST_POLICY.md'
@@ -130,6 +134,7 @@ jobs:
               --changed-files "$changed_files"
               --adaptive-plan-result "$plan_result"
               --binding-history "$binding_history"
+              --focus-blob "$(git rev-parse "$PR_HEAD_SHA:artifacts/dungeon-rpg/src/components/WorldBossBattleScreenV4.tsx" 2>/dev/null || true)"
             )
           else
             test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -138,7 +143,7 @@ jobs:
 
           node .github/scripts/select-full-game-regression-mode.mjs "${selector_args[@]}"
           mode="$(tr -d '[:space:]' < "$mode_file")"
-          [[ "$mode" == 'omit' || "$mode" == 'smoke' || "$mode" == 'full' ]]
+          [[ "$mode" == 'omit' || "$mode" == 'smoke' || "$mode" == 'focused' || "$mode" == 'full' ]]
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           pilot=false
           ready_pilots=false
@@ -511,10 +516,34 @@ jobs:
           done
           curl --fail "$DUNGEON_VEIL_URL" > /dev/null
           GREP_INVERT='rooms 1-50 produce stable visual evidence across the full run|full room visual evidence'
-          timeout --signal=TERM --kill-after=30s 65m pnpm --dir artifacts/dungeon-rpg exec playwright test \
-            --config=playwright.regression.config.mjs \
-            --project="$BROWSER_PROJECT" \
-            --grep-invert "$GREP_INVERT"
+          if [[ "$BROWSER_PROJECT" == android-tablet-chromium ]]; then
+            timeout --signal=TERM --kill-after=30s 65m bash -c 'cd artifacts/dungeon-rpg && exec bash ../../.github/scripts/fgr-chapter-first/run-chapter-first.sh'
+          else
+            timeout --signal=TERM --kill-after=30s 65m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+              --config=playwright.regression.config.mjs \
+              --project="$BROWSER_PROJECT" \
+              --grep-invert "$GREP_INVERT"
+          fi
+      - name: Recover stranded tablet chapter originals after interrupted complement
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staged="$RUNNER_TEMP/fgr-tablet-chapter-first-proof/stage/chapter-files"
+          if [[ -d "$staged" ]]; then
+            dest="artifacts/dungeon-rpg/test-results/chapter-interrupted"
+            mkdir -p "$(dirname "$dest")"
+            test ! -e "$dest"
+            mv "$staged" "$dest"
+          fi
+      - name: Preserve tablet FGR partition report originals
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dungeon-veil-fgr-chapter-first-reports-${{ matrix.project }}
+          path: ${{ runner.temp }}/fgr-tablet-chapter-first-proof/*.json
+          if-no-files-found: warn
+          retention-days: 5
       - name: Build compact Playwright failure summary
         if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
         shell: bash
@@ -1194,3 +1223,117 @@ jobs:
           path: |
             artifacts/dungeon-rpg/test-results/full-game-results.json
             /tmp/dungeon-veil-preview.log
+
+  browser-focused:
+    if: needs.fgr-plan.outputs.mode == 'focused'
+    needs: [fgr-plan, static-regression]
+    # Playwright 1.55 WebKit is built against Ubuntu 24.04 libraries. Pin the
+    # browser runner so an ubuntu-latest image rollover cannot invalidate the
+    # cached browser engine or make install-deps silently incomplete.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - project: iphone-webkit
+            browser: webkit
+          - project: android-chromium
+            browser: chromium
+          - project: ipad-portrait-webkit
+            browser: webkit
+          - project: android-tablet-chromium
+            browser: chromium
+    env:
+      BROWSER_PROJECT: ${{ matrix.project }}
+      DUNGEON_VEIL_FOCUSED_EVIDENCE: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+      - name: Install deterministic browser runner
+        run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
+      - name: Restore browser engine cache
+        id: browser-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}
+      - name: Install browser system dependencies
+        run: bash .github/scripts/install-playwright-deps-bounded.sh ${{ matrix.browser }}
+      - name: Install browser engine
+        if: steps.browser-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir artifacts/dungeon-rpg exec playwright install ${{ matrix.browser }}
+      - name: Download production output
+        uses: actions/download-artifact@v4
+        with:
+          name: dungeon-veil-pages-build-${{ github.sha }}
+          path: artifacts/dungeon-rpg/dist/public
+      - name: Run the one selected World Boss check
+        id: smoke-tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg exec vite preview --config vite.config.ts --host 127.0.0.1 --port 4173 > /tmp/dungeon-veil-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..40}; do
+            if curl --fail --silent "$DUNGEON_VEIL_URL" > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent --show-error "$DUNGEON_VEIL_URL" -o "$RUNNER_TEMP/focused-served.html"
+          cmp "$RUNNER_TEMP/focused-served.html" artifacts/dungeon-rpg/dist/public/index.html
+          timeout --signal=TERM --kill-after=30s 22m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+            tests/worldboss-block1.spec.mjs \
+            --config=playwright.regression.config.mjs \
+            --project="$BROWSER_PROJECT" \
+            --grep='world boss loads the original FBX and accepts movement plus dash$'
+      - name: Require exact focused test and original arena image
+        id: focused-evidence
+        if: steps.smoke-tests.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node .github/scripts/select-full-game-regression-mode.mjs --verify-focused-evidence \
+            --project "$BROWSER_PROJECT" \
+            --report artifacts/dungeon-rpg/test-results/full-game-results.json \
+            --evidence-dir "$RUNNER_TEMP/focused-worldboss-originals" \
+            --checkout "$GITHUB_SHA" \
+            --served-index-sha "$(sha256sum "$RUNNER_TEMP/focused-served.html" | cut -d' ' -f1)"
+      - name: Upload focused World Boss evidence
+        if: steps.smoke-tests.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-worldboss-evidence-${{ matrix.project }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 5
+          path: ${{ runner.temp }}/focused-worldboss-originals
+      - name: Upload smoke or focused-evidence failure originals
+        if: always() && (steps.smoke-tests.outcome == 'failure' || steps.focused-evidence.outcome == 'failure')
+        uses: actions/upload-artifact@v4
+        with:
+          name: focused-worldboss-failure-${{ matrix.project }}
+          if-no-files-found: warn
+          retention-days: 5
+          compression-level: 9
+          path: |
+            artifacts/dungeon-rpg/test-results/full-game-results.json
+            artifacts/dungeon-rpg/test-results/**/trace.zip
+            artifacts/dungeon-rpg/test-results/**/*.webm
+            artifacts/dungeon-rpg/test-results/**/test-failed-*.png
+            /tmp/dungeon-veil-preview.log
+            ${{ runner.temp }}/focused-served.html
+            ${{ runner.temp }}/focused-worldboss-originals
+      - name: Fail compact smoke after diagnostics
+        if: steps.smoke-tests.outcome == 'failure'
+        run: exit 1

@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
 
@@ -171,6 +172,30 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
   });
   await expect.poll(() => numericAttribute(diagnostics, 'data-joy-x')).toBe(0);
   await expect.poll(() => numericAttribute(diagnostics, 'data-joy-y')).toBe(0);
+
+  // Focused acceptance needs a screenshot of the actual active arena, not
+  // a result screen over a still-painted canvas. Keep the historical final
+  // paint check and attachment below unchanged for every run.
+  if (process.env.DUNGEON_VEIL_FOCUSED_EVIDENCE === '1') {
+    async function activeSnapshot() {
+      const probe = await movementProbeSnapshot(page);
+      expect(probe?.status).toBe('playing');
+      expect(probe?.hp).toBeGreaterThan(0);
+      await expect(page.getByTestId('run-joystick')).toBeVisible();
+      await expect(page.getByTestId('run-dash-button')).toBeVisible();
+      await expect(page.getByText(/^(ERGEBNIS|RESULT|SCHADEN WIRD ÜBERTRAGEN|SUBMITTING DAMAGE)$/)).toHaveCount(0);
+      await expect(page.getByTestId('worldboss-dragon-load-error')).toHaveCount(0);
+      return probe;
+    }
+    const before = await activeSnapshot();
+    const activeImage = await page.screenshot({ fullPage: false });
+    const after = await activeSnapshot();
+    await testInfo.attach('worldboss-block1-active.png', { body: activeImage, contentType: 'image/png' });
+    await testInfo.attach('worldboss-block1-active.json', {
+      body: Buffer.from(JSON.stringify({version:1, before, after, sha256:createHash('sha256').update(activeImage).digest('hex')})),
+      contentType: 'application/json',
+    });
+  }
 
   await expect(page.getByTestId('worldboss-dragon-load-error')).toHaveCount(0);
   await waitForPaintedCanvas(page, canvas, 60_000);
