@@ -27,16 +27,29 @@ stage="$proof/stage"
 mkdir -p "$proof"
 mkdir "$stage"
 PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/canonical.json" "${runner[@]}" "${specs[@]}" "${base[@]}" --list --reporter=json
+# Optional provenance only: never changes either original invocation's result.
+checkpoint_product() {
+  local stage="$1" proof="${RUNNER_TEMP}/product-reuse-${BROWSER_PROJECT}"
+  if [[ "${PRODUCT_REUSE_PREPARED:-}" == success ]] && (( SECONDS < 50 * 60 )); then
+    timeout --signal=TERM --kill-after=2s 10s python3 "$GITHUB_WORKSPACE/.github/scripts/product-reuse/producer.py" checkpoint "$GITHUB_WORKSPACE" "$proof" "$stage" || {
+      rm -f "$proof/build-$stage.json" || true
+    }
+  fi
+}
+checkpoint_product tablet-chapter-before
 a=0
 PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/01-chapter.json" "${runner[@]}" "$chapter" "${base[@]}" || a=$?
+checkpoint_product tablet-chapter-after
 if [[ -d test-results ]]; then mv test-results "$stage/chapter-files"; fi
 if [[ -d playwright-report ]]; then mv playwright-report "$stage/chapter-html"; fi
 # This known per-invocation file is not a media collision. Preserve both originals.
 if [[ -f "$stage/chapter-files/.last-run.json" ]]; then
   mv "$stage/chapter-files/.last-run.json" "$proof/chapter-last-run.json"
 fi
+checkpoint_product tablet-complement-before
 b=0
 PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/02-rest.json" "${runner[@]}" "${rest[@]}" "${base[@]}" || b=$?
+checkpoint_product tablet-complement-after
 mkdir -p test-results
 if [[ -f test-results/.last-run.json ]]; then
   cp test-results/.last-run.json "$proof/complement-last-run.json"

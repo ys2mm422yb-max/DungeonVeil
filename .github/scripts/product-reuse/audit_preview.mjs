@@ -1,0 +1,14 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+import {pathToFileURL} from 'node:url';
+const app=path.resolve(process.argv[2]);
+if(process.env.BASE_PATH!=='/DungeonVeil/'||process.env.REPL_ID!==undefined)throw Error('preview env differs');
+process.chdir(app);
+const req=createRequire(path.join(app,'package.json'));
+const {resolveConfig,version}=await import(pathToFileURL(req.resolve('vite')).href);
+const config=await resolveConfig({configFile:path.join(app,'vite.config.ts'),preview:{host:'127.0.0.1',port:4173}},'serve','production','production',true);
+const out=path.resolve(config.root,config.environments.client.build.outDir);
+if(path.resolve(config.root)!==app||out!==path.join(app,'dist/public')||config.base!=='/DungeonVeil/'||config.appType!=='spa'||config.preview.proxy||config.preview.https||config.preview.host!=='127.0.0.1'||config.preview.port!==4173||config.plugins.some(p=>p.configurePreviewServer))throw Error('not independently resolved ordinary static Vite preview');
+const record={schema:1,kind:'ordinary-static-vite-preview',version,base:config.base,outDir:'dist/public',appType:config.appType,host:config.preview.host,port:config.preview.port,proxy:false,https:false,previewHooks:[],plugins:config.plugins.map(p=>p.name)};
+process.stdout.write(JSON.stringify(record)+'\n');

@@ -9,11 +9,15 @@ on:
         default: true
         type: boolean
   push:
-    branches: [test/full-game-regression-pass, 'fix/**', 'work/block-*']
+    # Ordinary feature branches are validated on their canonical PR merge tree.
+    # Preserve the fixed target, dedicated certification and this policy's own
+    # critical validation lineage (remove the exception only after acceptance).
+    branches: [test/full-game-regression-pass, fix/mobile-telegraphs-room-21-50-balance, fix/ci-exact-evidence-reuse]
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
       - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
@@ -27,6 +31,7 @@ on:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
       - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
@@ -58,6 +63,7 @@ jobs:
       tablet-pilot: ${{ steps.select.outputs.tablet-pilot }}
       ipad-pilot: ${{ steps.select.outputs.ipad-pilot }}
       phone-pilot: ${{ steps.select.outputs.phone-pilot }}
+      reuse-source-run: ${{ steps.select.outputs.reuse-source-run }}
     steps:
       - name: Check out exact requested head
         uses: actions/checkout@v4
@@ -190,7 +196,6 @@ jobs:
               echo 'Binding history retained: run full tablet A/B cohorts; iPad and phone remain stock.'
             fi
           fi
-          echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           ipad_pilot="$ready_pilots"
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
                   "$GITHUB_REPOSITORY" == 'ys2mm422yb-max/DungeonVeil' &&
@@ -218,7 +223,6 @@ jobs:
                ' <<< "$merge_json" >/dev/null; then
             ipad_pilot=true
           fi
-          echo "ipad-pilot=$ipad_pilot" >> "$GITHUB_OUTPUT"
           phone_pilot="$ready_pilots"
           if [[ "$PR_BASE_SHA" == '48b6a3169f856b1ccb592b15c92cbbe6b4238b4a' &&
                   "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
@@ -247,7 +251,19 @@ jobs:
                ' <<< "$merge_json" >/dev/null; then
             phone_pilot=true
           fi
+          reuse_source_run=""
+          if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request && "$PR_DRAFT" == false ]] &&
+             timeout --signal=TERM --kill-after=5s 45s node .github/scripts/fgr-reuse/plan-ready-reuse.mjs "$receipt" > "$RUNNER_TEMP/reuse-route.json" &&
+             candidate_run="$(jq -er 'select(.candidate == true and .reusableProfiles == ["android-chromium","ipad-portrait-webkit","iphone-webkit"]) | .sourceRunId' "$RUNNER_TEMP/reuse-route.json")" &&
+             [[ "$candidate_run" =~ ^[1-9][0-9]*$ ]]; then
+            reuse_source_run="$candidate_run"
+            # Keep original pilot eligibility until static verification/upload
+            # completes; a metadata candidate alone does not change routing.
+          fi
+          echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
+          echo "ipad-pilot=$ipad_pilot" >> "$GITHUB_OUTPUT"
           echo "phone-pilot=$phone_pilot" >> "$GITHUB_OUTPUT"
+          echo "reuse-source-run=$reuse_source_run" >> "$GITHUB_OUTPUT"
           cp "$receipt" full-game-regression-selection-receipt.json
       - name: Upload exact-head selection receipt
         uses: actions/upload-artifact@v4
@@ -263,10 +279,22 @@ jobs:
     if: needs.fgr-plan.outputs.mode != 'omit'
     outputs:
       tablet-build: ${{ steps.tablet-build.outputs.sha256 }}
+      reuse-build-digest: ${{ steps.reuse-build.outputs.sha256 }}
+      reuse-build-artifact-id: ${{ steps.production-upload.outputs.artifact-id }}
+      reuse-build-artifact-digest: ${{ steps.production-upload.outputs.artifact-digest }}
+      ready-bundle-digest: ${{ steps.prepare-ready-bundle.outputs.manifest-digest }}
+      ready-bundle-artifact-id: ${{ steps.upload-ready-bundle.outputs.artifact-id }}
+      tablet-route: ${{ steps.reuse-route.outputs.tablet }}
+      ipad-route: ${{ steps.reuse-route.outputs.ipad }}
+      phone-route: ${{ steps.reuse-route.outputs.phone }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Exact current base...head diff verification requires history only
+          # when a prior immutable candidate exists; ordinary builds stay shallow.
+          fetch-depth: ${{ needs.fgr-plan.outputs.reuse-source-run != '' && '0' || '1' }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -280,6 +308,7 @@ jobs:
         run: |
           node artifacts/dungeon-rpg/scripts/validate-full-game-regression-scope.mjs
           node artifacts/dungeon-rpg/scripts/prepare-player-death-success-evidence.mjs --self-test
+          node .github/scripts/fgr-reuse/self-test.mjs
       - name: Audit every asset
         run: pnpm --filter @workspace/dungeon-rpg audit:assets
       - name: Audit all social and menu systems
@@ -334,13 +363,90 @@ jobs:
           digest="$(node .github/scripts/fgr-tablet-build-digest.mjs artifacts/dungeon-rpg/dist/public)"
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+      - name: Fingerprint immutable full PR build for possible evidence reuse
+        id: reuse-build
+        if: needs.fgr-plan.outputs.mode == 'full' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'fix/mobile-telegraphs-room-21-50-balance' && github.run_attempt == 1
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=5s 20s node .github/scripts/fgr-reuse/fingerprint-tree.mjs artifacts/dungeon-rpg/dist/public > "$RUNNER_TEMP/reuse-build.json"
+          digest="$(jq -er .digest "$RUNNER_TEMP/reuse-build.json")"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - name: Reuse production output in browser jobs
+        id: production-upload
         uses: actions/upload-artifact@v4
         with:
           name: ${{ (needs.fgr-plan.outputs.tablet-pilot == 'true' || needs.fgr-plan.outputs.ipad-pilot == 'true' || needs.fgr-plan.outputs.phone-pilot == 'true') && format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) || format('dungeon-veil-pages-build-{0}', github.sha) }}
           retention-days: 1
           compression-level: 9
           path: artifacts/dungeon-rpg/dist/public
+
+      - name: Download exact current selection receipt for assurance
+        id: ready-plan
+        if: needs.fgr-plan.outputs.reuse-source-run != '' && steps.reuse-build.outcome == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: full-game-regression-selection-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/ready-plan
+      - name: Verify original source artifacts and independent exact review once
+        id: prepare-ready-bundle
+        if: steps.ready-plan.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE_RUN: ${{ needs.fgr-plan.outputs.reuse-source-run }}
+          EXPECTED_CURRENT_BUILD_DIGEST: ${{ steps.reuse-build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          timeout --signal=TERM --kill-after=10s 150s node .github/scripts/fgr-reuse/prepare-ready-bundle.mjs "$RUNNER_TEMP/ready-plan/full-game-regression-selection-receipt.json" "$RUNNER_TEMP/ready-reuse-bundle"
+          jq -e '.schema == 2 and .reusableProfiles == ["android-chromium","ipad-portrait-webkit","iphone-webkit"] and (.files|length)==18' "$RUNNER_TEMP/ready-reuse-bundle/bundle.json" >/dev/null
+          echo "reusable-profiles=android-chromium,ipad-portrait-webkit,iphone-webkit" >> "$GITHUB_OUTPUT"
+          manifest_digest="$(sha256sum "$RUNNER_TEMP/ready-reuse-bundle/bundle.json" | cut -d' ' -f1)"
+          [[ "$manifest_digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "manifest-digest=$manifest_digest" >> "$GITHUB_OUTPUT"
+      - name: Upload verified source bundle for the current Ready lanes
+        id: upload-ready-bundle
+        if: steps.prepare-ready-bundle.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: fgr-ready-source-bundle-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
+          path: ${{ runner.temp }}/ready-reuse-bundle
+
+      - name: Choose canonical browser ownership after verified bundle upload
+        id: reuse-route
+        if: always() && !cancelled()
+        shell: bash
+        env:
+          TABLET_PILOT: ${{ needs.fgr-plan.outputs.tablet-pilot }}
+          IPAD_PILOT: ${{ needs.fgr-plan.outputs.ipad-pilot }}
+          PHONE_PILOT: ${{ needs.fgr-plan.outputs.phone-pilot }}
+          PREP_OUTCOME: ${{ steps.prepare-ready-bundle.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload-ready-bundle.outcome }}
+          BUNDLE_ID: ${{ steps.upload-ready-bundle.outputs.artifact-id }}
+          BUNDLE_HASH: ${{ steps.prepare-ready-bundle.outputs.manifest-digest }}
+          BUNDLE_PROFILES: ${{ steps.prepare-ready-bundle.outputs.reusable-profiles }}
+        run: |
+          set -euo pipefail
+          for flag in "$TABLET_PILOT" "$IPAD_PILOT" "$PHONE_PILOT"; do
+            [[ "$flag" == true || "$flag" == false ]]
+          done
+          if [[ "$PREP_OUTCOME" == success && "$UPLOAD_OUTCOME" == success && "$BUNDLE_PROFILES" == android-chromium,ipad-portrait-webkit,iphone-webkit && "$BUNDLE_ID" =~ ^[1-9][0-9]*$ && "$BUNDLE_HASH" =~ ^[a-f0-9]{64}$ ]]; then
+            # Only the three explicitly admitted profiles may use stock verify-or-run.
+            # Tablet retains its selected A/B route; no tablet evidence reuse.
+            IPAD_PILOT=false
+            PHONE_PILOT=false
+          fi
+          echo "tablet=$TABLET_PILOT" >> "$GITHUB_OUTPUT"
+          echo "ipad=$IPAD_PILOT" >> "$GITHUB_OUTPUT"
+          echo "phone=$PHONE_PILOT" >> "$GITHUB_OUTPUT"
 
   browser-smoke:
     if: needs.fgr-plan.outputs.mode == 'smoke'
@@ -451,7 +557,7 @@ jobs:
         run: exit 1
 
   browser-regression:
-    name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && matrix.project == 'android-tablet-chromium' && 'browser-regression (stock Android tablet inactive for pilot)' || needs.fgr-plan.outputs.ipad-pilot == 'true' && matrix.project == 'ipad-portrait-webkit' && 'browser-regression (stock iPad inactive for pilot)' || needs.fgr-plan.outputs.phone-pilot == 'true' && matrix.project == 'android-chromium' && 'browser-regression (stock Android phone inactive for pilot)' || format('browser-regression ({0}, {1})', matrix.project, matrix.browser) }}
+    name: ${{ needs.static-regression.outputs.tablet-route == 'true' && matrix.project == 'android-tablet-chromium' && 'browser-regression (stock Android tablet inactive for pilot)' || needs.static-regression.outputs.ipad-route == 'true' && matrix.project == 'ipad-portrait-webkit' && 'browser-regression (stock iPad inactive for pilot)' || needs.static-regression.outputs.phone-route == 'true' && matrix.project == 'android-chromium' && 'browser-regression (stock Android phone inactive for pilot)' || format('browser-regression ({0}, {1})', matrix.project, matrix.browser) }}
     if: needs.fgr-plan.outputs.mode == 'full'
     needs: [fgr-plan, static-regression]
     runs-on: ubuntu-24.04
@@ -473,43 +579,91 @@ jobs:
       BROWSER_PROJECT: ${{ matrix.project }}
     steps:
       - uses: actions/checkout@v4
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
       - uses: pnpm/action-setup@v4
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         with:
           version: 10
       - uses: actions/setup-node@v4
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         with:
           node-version: 22
           cache: pnpm
       - name: Install workspace
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         run: pnpm install --frozen-lockfile
       - name: Install deterministic browser runner
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         run: pnpm --dir artifacts/dungeon-rpg add -D @playwright/test@${PLAYWRIGHT_VERSION} --lockfile=false
       - name: Restore browser engine cache
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         id: browser-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-playwright-${{ env.PLAYWRIGHT_VERSION }}-${{ matrix.browser }}
       - name: Install browser system dependencies
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         run: bash .github/scripts/install-playwright-deps-bounded.sh ${{ matrix.browser }}
       - name: Install browser engine
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-cache.outputs.cache-hit != 'true')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (steps.browser-cache.outputs.cache-hit != 'true')
         run: pnpm --dir artifacts/dungeon-rpg exec playwright install ${{ matrix.browser }}
       - name: Download production output
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         uses: actions/download-artifact@v4
         with:
           name: ${{ (needs.fgr-plan.outputs.tablet-pilot == 'true' || needs.fgr-plan.outputs.ipad-pilot == 'true' || needs.fgr-plan.outputs.phone-pilot == 'true') && format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) || format('dungeon-veil-pages-build-{0}', github.sha) }}
           path: artifacts/dungeon-rpg/dist/public
+      - name: Prepare optional exact evidence fingerprints
+        id: reuse-inputs
+        if: matrix.project != 'android-tablet-chromium' && (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'fix/mobile-telegraphs-room-21-50-balance' && github.run_attempt == 1 && (github.event.pull_request.draft == true || (needs.static-regression.outputs.ready-bundle-digest != '' && needs.static-regression.outputs.ready-bundle-artifact-id != ''))
+        continue-on-error: true
+        shell: bash
+        env:
+          EXPECTED_BUILD_DIGEST: ${{ needs.static-regression.outputs.reuse-build-digest }}
+          BUILD_ARTIFACT_ID: ${{ needs.static-regression.outputs.reuse-build-artifact-id }}
+          BUILD_ARTIFACT_DIGEST: ${{ needs.static-regression.outputs.reuse-build-artifact-digest }}
+        run: |
+          timeout --signal=TERM --kill-after=5s 90s node .github/scripts/fgr-reuse/prepare-lane-inputs.mjs "$GITHUB_WORKSPACE" "$BROWSER_PROJECT" "$RUNNER_TEMP/fgr-reuse-$BROWSER_PROJECT"
+      - name: Download verified current Ready source bundle
+        id: reuse-bundle
+        if: matrix.project != 'android-tablet-chromium' && (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && github.event.pull_request.draft == false && steps.reuse-inputs.outcome == 'success' && needs.static-regression.outputs.ready-bundle-digest != '' && needs.static-regression.outputs.ready-bundle-artifact-id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: fgr-ready-source-bundle-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ready-source-bundle
+      - name: Verify exact original lane against current inputs
+        id: verify-reuse
+        if: steps.reuse-bundle.outcome == 'success'
+        continue-on-error: true
+        env:
+          EXPECTED_BUNDLE_MANIFEST_DIGEST: ${{ needs.static-regression.outputs.ready-bundle-digest }}
+        run: |
+          timeout --signal=TERM --kill-after=5s 45s node .github/scripts/fgr-reuse/consume-ready-bundle.mjs "$RUNNER_TEMP/ready-source-bundle" "$RUNNER_TEMP/fgr-reuse-$BROWSER_PROJECT" "$BROWSER_PROJECT" "$RUNNER_TEMP/ready-assurance/receipt.json"
+      - name: Publish fresh verified Ready assurance receipt
+        id: reuse-assurance-upload
+        if: steps.verify-reuse.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: fgr-ready-reused-${{ github.event.pull_request.head.sha }}-attempt-${{ github.run_attempt }}-${{ matrix.project }}
+          if-no-files-found: error
+          retention-days: 5
+          path: ${{ runner.temp }}/ready-assurance/receipt.json
+      - name: Commit verified reuse only after assurance upload readback
+        id: commit-reuse
+        if: steps.reuse-assurance-upload.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSURANCE_ARTIFACT_ID: ${{ steps.reuse-assurance-upload.outputs.artifact-id }}
+          ASSURANCE_ARTIFACT_DIGEST: ${{ steps.reuse-assurance-upload.outputs.artifact-digest }}
+          EXPECTED_BUNDLE_MANIFEST_DIGEST: ${{ needs.static-regression.outputs.ready-bundle-digest }}
+        run: |
+          timeout --signal=TERM --kill-after=5s 60s node .github/scripts/fgr-reuse/verify-ready-upload.mjs "$RUNNER_TEMP/ready-assurance/receipt.json"
       - name: Test complete non-room regression on current portrait mobile device
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && !(steps.commit-reuse.outcome == 'success' && steps.commit-reuse.outputs.reuse == 'accepted')
         id: browser-tests
         continue-on-error: true
         shell: bash
@@ -522,6 +676,15 @@ jobs:
             sleep 1
           done
           curl --fail "$DUNGEON_VEIL_URL" > /dev/null
+          reuse_dir="$RUNNER_TEMP/fgr-reuse-$BROWSER_PROJECT"
+          if [[ -f "$reuse_dir/inputs.json" ]] &&
+             curl --fail --silent --connect-timeout 1 --max-time 3 "$DUNGEON_VEIL_URL" > "$reuse_dir/served-index.html" &&
+             cmp -s "$reuse_dir/served-index.html" artifacts/dungeon-rpg/dist/public/index.html &&
+             digest="$(sha256sum "$reuse_dir/served-index.html" | cut -d' ' -f1)" &&
+             [[ "$digest" =~ ^[0-9a-f]{64}$ ]] &&
+             printf '%s\n' "$digest" > "$reuse_dir/served-index.sha256.tmp"; then
+            mv "$reuse_dir/served-index.sha256.tmp" "$reuse_dir/served-index.sha256" || true
+          fi
           GREP_INVERT='rooms 1-50 produce stable visual evidence across the full run|full room visual evidence'
           if [[ "$BROWSER_PROJECT" == android-tablet-chromium ]]; then
             timeout --signal=TERM --kill-after=30s 65m bash -c 'cd artifacts/dungeon-rpg && exec bash ../../.github/scripts/fgr-chapter-first/run-chapter-first.sh'
@@ -532,7 +695,7 @@ jobs:
               --grep-invert "$GREP_INVERT"
           fi
       - name: Recover stranded tablet chapter originals after interrupted complement
-        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.static-regression.outputs.tablet-route != 'true' && !(steps.commit-reuse.outcome == 'success' && steps.commit-reuse.outputs.reuse == 'accepted')
         shell: bash
         run: |
           set -euo pipefail
@@ -544,7 +707,8 @@ jobs:
             mv "$staged" "$dest"
           fi
       - name: Preserve tablet FGR partition report originals
-        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        id: reuse-partition
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.static-regression.outputs.tablet-route != 'true' && !(steps.commit-reuse.outcome == 'success' && steps.commit-reuse.outputs.reuse == 'accepted')
         uses: actions/upload-artifact@v4
         with:
           name: dungeon-veil-fgr-chapter-first-reports-${{ matrix.project }}
@@ -552,7 +716,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 5
       - name: Build compact Playwright failure summary
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
         shell: bash
         run: |
           node <<'NODE'
@@ -596,7 +760,7 @@ jobs:
           fs.writeFileSync('/tmp/playwright-failure.md', lines.join('\n').slice(0, 60000));
           NODE
       - name: Publish Playwright failure summary to pull request
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure' && github.event_name == 'pull_request')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure' && github.event_name == 'pull_request')
         uses: actions/github-script@v7
         with:
           script: |
@@ -614,7 +778,8 @@ jobs:
               await github.rest.issues.createComment({ owner, repo, issue_number, body });
             }
       - name: Upload compact regression manifest
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (always())
+        id: reuse-report
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (always()) && !(steps.commit-reuse.outcome == 'success' && steps.commit-reuse.outputs.reuse == 'accepted')
         uses: actions/upload-artifact@v4
         with:
           name: full-game-regression-results-${{ matrix.project }}
@@ -626,7 +791,7 @@ jobs:
             /tmp/dungeon-veil-preview.log
       - name: Prepare focused successful solo-death evidence
         if: >-
-          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (
+          (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (
             steps.browser-tests.outcome == 'success' &&
             github.event_name == 'pull_request' &&
             (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
@@ -648,8 +813,9 @@ jobs:
             "/tmp/player-death-success-evidence-${BROWSER_PROJECT}/video" \
             "/tmp/player-death-success-evidence-${BROWSER_PROJECT}/evidence"
       - name: Upload focused successful solo-death video
+        id: reuse-death-video
         if: >-
-          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (
+          (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (
             steps.browser-tests.outcome == 'success' &&
             github.event_name == 'pull_request' &&
             (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
@@ -662,8 +828,9 @@ jobs:
           compression-level: 9
           path: /tmp/player-death-success-evidence-${{ matrix.project }}/video
       - name: Upload focused successful solo-death trace and screenshot
+        id: reuse-death-proof
         if: >-
-          (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (
+          (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (
             steps.browser-tests.outcome == 'success' &&
             github.event_name == 'pull_request' &&
             (matrix.project == 'android-chromium' || matrix.project == 'android-tablet-chromium')
@@ -675,8 +842,36 @@ jobs:
           retention-days: 14
           compression-level: 9
           path: /tmp/player-death-success-evidence-${{ matrix.project }}/evidence
+      - name: Emit optional original Draft producer receipt
+        id: reuse-emit
+        if: matrix.project != 'android-tablet-chromium' && (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && steps.browser-tests.outcome == 'success' && steps.reuse-inputs.outcome == 'success' && github.event.pull_request.draft == true
+        continue-on-error: true
+        shell: bash
+        env:
+          REPORT_ARTIFACT_ID: ${{ steps.reuse-report.outputs.artifact-id }}
+          REPORT_ARTIFACT_DIGEST: ${{ steps.reuse-report.outputs.artifact-digest }}
+          PARTITION_ARTIFACT_ID: ${{ steps.reuse-partition.outputs.artifact-id }}
+          PARTITION_ARTIFACT_DIGEST: ${{ steps.reuse-partition.outputs.artifact-digest }}
+          DEATH_VIDEO_ARTIFACT_ID: ${{ steps.reuse-death-video.outputs.artifact-id }}
+          DEATH_VIDEO_ARTIFACT_DIGEST: ${{ steps.reuse-death-video.outputs.artifact-digest }}
+          DEATH_PROOF_ARTIFACT_ID: ${{ steps.reuse-death-proof.outputs.artifact-id }}
+          DEATH_PROOF_ARTIFACT_DIGEST: ${{ steps.reuse-death-proof.outputs.artifact-digest }}
+        run: |
+          timeout --signal=TERM --kill-after=5s 30s node .github/scripts/fgr-reuse/emit-lane-receipt.mjs "$RUNNER_TEMP/fgr-reuse-$BROWSER_PROJECT" artifacts/dungeon-rpg/test-results/full-game-results.json
+      - name: Preserve immutable optional source receipt and case discovery
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && steps.reuse-emit.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: fgr-draft-reuse-lane-${{ github.event.pull_request.head.sha }}-attempt-${{ github.run_attempt }}-${{ matrix.project }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
+          path: |
+            ${{ runner.temp }}/fgr-reuse-${{ matrix.project }}/producer-receipt.json
+            ${{ runner.temp }}/fgr-reuse-${{ matrix.project }}/discovery.json
       - name: Upload failure traces for device
-        if: steps.browser-tests.outcome == 'failure' && (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium')
+        if: steps.browser-tests.outcome == 'failure' && (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
         uses: actions/upload-artifact@v4
         with:
           name: full-game-regression-failure-traces-${{ matrix.project }}
@@ -688,12 +883,22 @@ jobs:
             artifacts/dungeon-rpg/test-results/**/*.webm
             artifacts/dungeon-rpg/test-results/**/test-failed-*.png
       - name: Fail browser regression after diagnostics
-        if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
+        if: (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
         run: exit 1
+
+      - name: Require actual browser success or fresh verified reuse
+        if: always() && (needs.static-regression.outputs.tablet-route != 'true' || matrix.project != 'android-tablet-chromium') && (needs.static-regression.outputs.ipad-route != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.static-regression.outputs.phone-route != 'true' || matrix.project != 'android-chromium')
+        shell: bash
+        env:
+          REAL_OUTCOME: ${{ steps.browser-tests.outcome }}
+          VERIFIED_REUSE: ${{ steps.commit-reuse.outputs.reuse }}
+          COMMIT_OUTCOME: ${{ steps.commit-reuse.outcome }}
+        run: |
+          [[ "$REAL_OUTCOME" == success || ( "$COMMIT_OUTCOME" == success && "$VERIFIED_REUSE" == accepted ) ]]
 
   tablet-fgr-pilot-shards:
     needs: [fgr-plan, static-regression]
-    if: needs.fgr-plan.outputs.tablet-pilot == 'true'
+    if: needs.static-regression.outputs.tablet-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -824,9 +1029,9 @@ jobs:
           compression-level: 9
 
   tablet-fgr-pilot-join:
-    name: ${{ needs.fgr-plan.outputs.tablet-pilot == 'true' && 'browser-regression (android-tablet-chromium, chromium)' || 'tablet-fgr-pilot-join (inactive)' }}
+    name: ${{ needs.static-regression.outputs.tablet-route == 'true' && 'browser-regression (android-tablet-chromium, chromium)' || 'tablet-fgr-pilot-join (inactive)' }}
     needs: [fgr-plan, static-regression, tablet-fgr-pilot-shards]
-    if: always() && !cancelled() && needs.fgr-plan.outputs.tablet-pilot == 'true'
+    if: always() && !cancelled() && needs.static-regression.outputs.tablet-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -919,7 +1124,7 @@ jobs:
 
   phone-fgr-pilot-shards:
     needs: [fgr-plan, static-regression]
-    if: needs.fgr-plan.outputs.phone-pilot == 'true'
+    if: needs.static-regression.outputs.phone-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -1040,9 +1245,9 @@ jobs:
           compression-level: 9
 
   phone-fgr-pilot-join:
-    name: ${{ needs.fgr-plan.outputs.phone-pilot == 'true' && 'browser-regression (android-chromium, chromium)' || 'phone-fgr-pilot-join (inactive)' }}
+    name: ${{ needs.static-regression.outputs.phone-route == 'true' && 'browser-regression (android-chromium, chromium)' || 'phone-fgr-pilot-join (inactive)' }}
     needs: [fgr-plan, static-regression, phone-fgr-pilot-shards]
-    if: always() && !cancelled() && needs.fgr-plan.outputs.phone-pilot == 'true'
+    if: always() && !cancelled() && needs.static-regression.outputs.phone-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -1113,7 +1318,7 @@ jobs:
 
   ipad-fgr-pilot-shards:
     needs: [fgr-plan, static-regression]
-    if: needs.fgr-plan.outputs.ipad-pilot == 'true'
+    if: needs.static-regression.outputs.ipad-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -1211,9 +1416,9 @@ jobs:
           compression-level: 9
 
   ipad-fgr-pilot-join:
-    name: ${{ needs.fgr-plan.outputs.ipad-pilot == 'true' && 'browser-regression (ipad-portrait-webkit, webkit)' || 'ipad-fgr-pilot-join (inactive)' }}
+    name: ${{ needs.static-regression.outputs.ipad-route == 'true' && 'browser-regression (ipad-portrait-webkit, webkit)' || 'ipad-fgr-pilot-join (inactive)' }}
     needs: [fgr-plan, static-regression, ipad-fgr-pilot-shards]
-    if: always() && !cancelled() && needs.fgr-plan.outputs.ipad-pilot == 'true'
+    if: always() && !cancelled() && needs.static-regression.outputs.ipad-route == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
