@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const chapter='kaykit-chapter-evidence.spec.mjs', project='android-tablet-chromium';
+const CHAPTER_TITLES = ['compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 1–59)','compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 60–100)'].sort();
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 const same=(a,b,msg)=>assert.deepEqual(a,b,msg);
 function configWithoutReportNoise(config, compareCatalog=false){
@@ -56,7 +57,7 @@ function enumerate(report,checkRuns){
      assert(typeof sp.title==='string'&&Number.isInteger(sp.line)&&Number.isInteger(sp.column),'missing case coordinates');
      const id=JSON.stringify([file,sp.id,test.projectName,sp.title,sp.line,sp.column]);assert(!out.has(id),'duplicate case');
      if(checkRuns){assert(Array.isArray(test.results)&&test.results.length===1,'missing result or retry');assert.equal(test.results[0].retry,0,'retry occurred');}
-     out.set(id,{file,test});
+     out.set(id,{file,title:sp.title,test});
     }
    }
    visit(s.suites??[]);
@@ -71,13 +72,19 @@ export function combine(canonical,first,rest,env=process.env){
  same(configWithoutReportNoise(first.config),configWithoutReportNoise(rest.config),'execution configuration or Git metadata differs');
  verifyHostedProvenance(first.config,env);
  const frozen=enumerate(canonical,false),a=enumerate(first,true),b=enumerate(rest,true);
- assert([...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
+ assert.deepEqual(canonical.errors,[],'canonical discovery has errors');
+ assert.deepEqual([canonical.stats.expected,canonical.stats.skipped,canonical.stats.unexpected,canonical.stats.flaky],[0,frozen.size,0,0],'canonical must be list-only');
+ for(const {test} of frozen.values()){ assert.deepEqual(test.results,[],'canonical contains execution results');assert.equal(test.expectedStatus,'passed','canonical expected status drift'); }
+
+ assert(a.size===2&&[...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
+ same([...a.values()].map(x=>x.title).sort(),CHAPTER_TITLES,'tablet chapter title drift');
+ same([...frozen.values()].filter(x=>x.file===chapter).map(x=>x.title).sort(),CHAPTER_TITLES,'canonical tablet chapter scope drift');
  assert([...a.keys()].every(k=>!b.has(k)),'overlapping case sets');
  same([...a.keys(),...b.keys()].sort(),[...frozen.keys()].sort(),'missing/extra cases');
  const sum=k=>[first,rest].reduce((n,r)=>{assert(Number.isFinite(r.stats[k])&&r.stats[k]>=0,'invalid stats');return n+r.stats[k]},0);
  const statuses={expected:0,skipped:0,unexpected:0,flaky:0};
  for(const {test} of [...a.values(),...b.values()]){
-  assert(Object.hasOwn(statuses,test.status),'invalid Playwright status');statuses[test.status]++;
+  assert(Object.hasOwn(statuses,test.status)&&test.status!=='skipped','invalid Product status');assert.equal(test.expectedStatus,'passed');if(test.status==='expected'){assert.equal(test.results[0].status,'passed');assert.deepEqual(test.results[0].errors,[],'expected case errors');}statuses[test.status]++;
  }
  for(const [k,n] of Object.entries(statuses))assert.equal(sum(k),n,'status totals mismatch');
  const errors=[...first.errors,...rest.errors];
@@ -96,16 +103,17 @@ export function splitFixture(report){
 }
 if(process.argv[2]==='--self-test'){
  const report=read(process.argv[3]),[a,b]=splitFixture(report);
- const merged=combine(report,a,b);assert.equal(merged.stats.expected,45);assert.equal(merged.stats.unexpected,1);assert.equal(merged.stats.flaky,0);
+ const catalog=structuredClone(report);const discovered=enumerate(catalog,false);for(const {test} of discovered.values()){test.results=[];test.status='skipped';test.expectedStatus='passed';}catalog.errors=[];catalog.stats={...catalog.stats,expected:0,skipped:discovered.size,unexpected:0,flaky:0};
+ const merged=combine(catalog,a,b);assert.equal(merged.stats.expected,46);assert.equal(merged.stats.unexpected,1);assert.equal(merged.stats.flaky,0);
  const clone=structuredClone;
- assert.throws(()=>combine(report,a,{...b,suites:[...b.suites,a.suites[0]]}));
- assert.throws(()=>combine(report,a,{...b,suites:b.suites.slice(1)}));
- const forged=clone(a);forged.suites[0].specs[0].tests[0].results[0].retry=1;assert.throws(()=>combine(report,forged,b));
- const fake=clone(a);fake.stats.unexpected=0;assert.throws(()=>combine(report,fake,b));
- const diff=clone(a);diff.config.workers=2;assert.throws(()=>combine(report,diff,b));
- const damaged=clone(a);damaged.suites[0].specs[0].tests[0].results=[];assert.throws(()=>combine(report,damaged,b));
- const phantom=clone(a);phantom.suites[0].specs[0].id='unlisted';assert.throws(()=>combine(report,phantom,b));
- console.log('5-rejection fixture plus overlapping case rejected; exact hosted red retained with 45 passes + 1 failure, all result attachments preserved.');
+ assert.throws(()=>combine(catalog,a,{...b,suites:[...b.suites,a.suites[0]]}));
+ assert.throws(()=>combine(catalog,a,{...b,suites:b.suites.slice(1)}));
+ const forged=clone(a);forged.suites[0].specs[0].tests[0].results[0].retry=1;assert.throws(()=>combine(catalog,forged,b));
+ const fake=clone(a);fake.stats.unexpected=0;assert.throws(()=>combine(catalog,fake,b));
+ const diff=clone(a);diff.config.workers=2;assert.throws(()=>combine(catalog,diff,b));
+ const damaged=clone(a);damaged.suites[0].specs[0].tests[0].results=[];assert.throws(()=>combine(catalog,damaged,b));
+ const phantom=clone(a);phantom.suites[0].specs[0].id='unlisted';assert.throws(()=>combine(catalog,phantom,b));
+ console.log('5-rejection fixture plus overlapping case rejected; exact hosted red retained with 46 passes + 1 failure, all result attachments preserved.');
 }else if(process.argv.length>2){
  const [, ,c,a,b,out]=process.argv; const report=combine(read(c),read(a),read(b));fs.writeFileSync(out,JSON.stringify(report,null,2));
  if(report.errors.length||report.stats.unexpected||report.stats.flaky)process.exitCode=1;

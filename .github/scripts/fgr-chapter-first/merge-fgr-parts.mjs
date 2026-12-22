@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 const chapter='kaykit-chapter-evidence.spec.mjs', project='android-tablet-chromium';
+const CHAPTER_TITLES = ['compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 1–59)','compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 60–100)'].sort();
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 const same=(a,b,msg)=>assert.deepEqual(a,b,msg);
 function configWithoutReportNoise(config, compareCatalog=false){
@@ -73,8 +74,10 @@ export function combine(canonical,first,rest,env=process.env){
  const frozen=enumerate(canonical,false),a=enumerate(first,true),b=enumerate(rest,true);
  assert(canonical.errors.length===0,'canonical discovery has errors');
  assert.deepEqual([canonical.stats.expected,canonical.stats.skipped,canonical.stats.unexpected,canonical.stats.flaky],[0,frozen.size,0,0],'canonical must be list-only');
- for(const {test} of frozen.values())assert.deepEqual(test.results,[],'canonical contains execution results');
- assert(a.size===1&&[...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
+ for(const {test} of frozen.values()){ assert.deepEqual(test.results,[],'canonical contains execution results');assert.equal(test.expectedStatus,'passed','canonical expected status drift'); }
+ assert(a.size===2&&[...a.values()].every(x=>x.file===chapter)&&![...b.values()].some(x=>x.file===chapter),'partition membership drift');
+ same([...a.values()].map(x=>x.title).sort(),CHAPTER_TITLES,'tablet chapter title drift');
+ same([...frozen.values()].filter(x=>x.file===chapter).map(x=>x.title).sort(),CHAPTER_TITLES,'canonical tablet chapter scope drift');
  assert([...a.keys()].every(k=>!b.has(k)),'overlapping case sets');
  same([...a.keys(),...b.keys()].sort(),[...frozen.keys()].sort(),'missing/extra cases');
  const sum=k=>[first,rest].reduce((n,r)=>{assert(Number.isFinite(r.stats[k])&&r.stats[k]>=0,'invalid stats');return n+r.stats[k]},0);
@@ -82,7 +85,7 @@ export function combine(canonical,first,rest,env=process.env){
  for(const {file,title,test} of [...a.values(),...b.values()]){
   const permittedSkip=file==='block-20-main-menu.spec.mjs' && title==='Block 20 installed iPhone menu preserves portrait and touch through lifecycle';
   if(test.status==='skipped') { assert(permittedSkip,'unexpected skip'); assert.equal(test.expectedStatus,'skipped'); assert.equal(test.results[0].status,'skipped'); }
-  else { assert(!permittedSkip,'required platform skip missing'); assert.equal(test.expectedStatus,'passed'); if(test.status==='expected') assert.equal(test.results[0].status,'passed'); }
+  else { assert(!permittedSkip,'required platform skip missing'); assert.equal(test.expectedStatus,'passed'); if(test.status==='expected'){assert.equal(test.results[0].status,'passed');assert.deepEqual(test.results[0].errors,[],'expected case errors');} }
 
   assert(Object.hasOwn(statuses,test.status),'invalid Playwright status');statuses[test.status]++;
  }
@@ -107,7 +110,7 @@ if(process.argv[2]==='--self-test'){
  const discovered=enumerate(catalog,false);
  for(const {test} of discovered.values()){test.results=[];test.status='skipped';test.expectedStatus='passed';}
  catalog.stats={...catalog.stats,expected:0,skipped:discovered.size,unexpected:0,flaky:0};
- const merged=combine(catalog,a,b);assert.equal(merged.stats.expected,76);assert.equal(merged.stats.skipped,1);assert.equal(merged.stats.unexpected,1);assert.equal(merged.stats.flaky,0);
+ const merged=combine(catalog,a,b);assert.equal(merged.stats.expected,77);assert.equal(merged.stats.skipped,1);assert.equal(merged.stats.unexpected,1);assert.equal(merged.stats.flaky,0);
  const clone=structuredClone;
  assert.throws(()=>combine(catalog,a,{...b,suites:[...b.suites,a.suites[0]]}));
  assert.throws(()=>combine(catalog,a,{...b,suites:b.suites.slice(1)}));
@@ -117,7 +120,7 @@ if(process.argv[2]==='--self-test'){
  const damaged=clone(a);damaged.suites[0].specs[0].tests[0].results=[];assert.throws(()=>combine(catalog,damaged,b));
  const phantom=clone(a);phantom.suites[0].specs[0].id='unlisted';assert.throws(()=>combine(catalog,phantom,b));
  assert.throws(()=>combine(report,a,b));
- console.log('6-rejection fixture plus overlapping case rejected; exact hosted red retained with 76 passes + 1 skip + 1 failure, all result attachments preserved.');
+ console.log('6-rejection fixture plus overlapping case rejected; exact hosted red retained with 77 passes + 1 skip + 1 failure, all result attachments preserved.');
 }else if(process.argv.length>2){
  const [, ,c,a,b,out]=process.argv; const report=combine(read(c),read(a),read(b));fs.writeFileSync(out,JSON.stringify(report,null,2));
  if(report.errors.length||report.stats.unexpected||report.stats.flaky)process.exitCode=1;
