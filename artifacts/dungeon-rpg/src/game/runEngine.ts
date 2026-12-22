@@ -79,6 +79,13 @@ export class GameEngine {
   state: RunGameState;
   lastTime = 0;
   ignoreRoomPropCollisions = false;
+  private externallyControlledBossAttackId: string | null = null;
+
+  setExternallyControlledBossAttackId(bossId: string): void {
+    if (!this.state.enemies.some(enemy => enemy.id === bossId && enemy.enemyType === 'boss')) throw new Error('External attack owner requires a current boss');
+    this.externallyControlledBossAttackId = bossId;
+    this.enemyWindups.delete(bossId);
+  }
   private equipmentMode: 'solo' | 'legacy' = 'legacy';
 
   get usesSoloEquipmentReconciliation(): boolean { return this.equipmentMode === 'solo'; }
@@ -132,6 +139,7 @@ export class GameEngine {
   }
 
   startNewGame(name: string, _cls: ClassKey = 'archer', equipmentMode: 'solo' | 'legacy' = 'legacy'): void {
+    this.externallyControlledBossAttackId = null;
     this.equipmentMode = equipmentMode;
     const map = generateRunRoom(1);
     this.state = this.makeState(name, map, 1, 1);
@@ -146,6 +154,7 @@ export class GameEngine {
   }
 
   continueGame(save: SaveData, prepareSoloLoadout?: (engine: GameEngine) => void): void {
+    this.externallyControlledBossAttackId = null;
     this.equipmentMode = prepareSoloLoadout ? 'solo' : 'legacy';
     const room = Math.max(1, Math.min(CHAPTER_ROOMS, save.floor || 1));
     const chapter = Math.max(1, save.chapter ?? 1);
@@ -669,7 +678,8 @@ export class GameEngine {
         continue;
       }
 
-      const activeWindup = this.enemyWindups.get(enemy.id);
+      const externalAttackOwner = enemy.id === this.externallyControlledBossAttackId;
+      const activeWindup = externalAttackOwner ? undefined : this.enemyWindups.get(enemy.id);
       if (activeWindup) {
         enemy.state = 'attack';
         if (time >= activeWindup.hitAt) {
@@ -697,7 +707,7 @@ export class GameEngine {
       enemy.vy = enemy.y - beforeY;
       this.checkEnemyStuck(enemy, time, dist, plan.attackRange);
 
-      if (canAttackFromHere && time > enemy.nextAttackTime) {
+      if (!externalAttackOwner && canAttackFromHere && time > enemy.nextAttackTime) {
         const archetype = enemyArchetype(enemy.enemyType);
         const windupMs = this.attackWindupMs(archetype);
         enemy.nextAttackTime = time + plan.attackDelay + windupMs;

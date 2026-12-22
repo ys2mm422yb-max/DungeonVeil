@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 
 const files = {
   entry: await readFile(new URL('../src/components/WorldBossBattleScreen.tsx', import.meta.url), 'utf8'),
@@ -112,5 +114,83 @@ if (failed.length) {
   failed.forEach(message => console.error(`  - ${message}`));
   process.exit(1);
 }
+
+
+// Real engine regression: the dedicated World Boss controller, not the shared
+// Room 50 attack scheduler, owns this one boss. All normal engine modes retain attacks.
+const { createJiti } = createRequire(import.meta.resolve('vite'))('jiti');
+const jiti = createJiti(import.meta.url, { fsCache: false });
+const { GameEngine } = jiti('../src/game/runEngine.ts');
+const { TileType } = jiti('../src/game/dungeon.ts');
+const seedEngine = new GameEngine();
+const save = {
+  playerName: 'World Boss owner audit', playerClass: 'archer', floor: 50, chapter: 1,
+  level: 1, xp: 0, hp: 120, maxHp: 120, attack: 12, defense: 2, speed: 170,
+  attackRange: 520, skillRange: 160, killCount: 0, worldX: 0, worldY: 0,
+  dungeonEntranceX: 0, dungeonEntranceY: 0, playerX: 0, playerY: 0,
+  inDungeon: false, overworldMap: seedEngine.state.map, savedAt: 1, runSkills: {},
+};
+function prepareBoss(engine, solo = false) {
+  engine.continueGame(save, solo ? () => {} : undefined);
+  const state = engine.state;
+  const boss = state.enemies.find(enemy => enemy.enemyType === 'boss');
+  assert.ok(boss, 'Room 50 boss fixture missing');
+  state.enemies = [boss];
+  for (let y = 1; y < state.map.height - 1; y++) {
+    for (let x = 1; x < state.map.width - 1; x++) state.map.tiles[y][x] = TileType.FLOOR;
+  }
+  engine.ignoreRoomPropCollisions = true;
+  Object.assign(state.player, { x: 400, y: 450, attackCooldown: 100000, invincibleUntil: 0 });
+  Object.assign(boss, { x: 400 + boss.width / 2 - 16, y: 360, spawnTime: 0, nextAttackTime: 0, speed: 0, attack: 27 });
+  return boss;
+}
+function sampleGenericAttacks(engine, start = 1000, end = 3600) {
+  const ids = new Set();
+  for (let t = start; t <= end; t += 50) {
+    engine.update(t);
+    for (const effect of [...engine.state.effects, ...engine.state.damageNumbers]) {
+      if (/^(?:telegraph-|boss-shot-50-|hit-\d)/.test(effect.id)) ids.add(effect.id);
+    }
+  }
+  return { hp: engine.state.player.hp, ids: [...ids] };
+}
+function assertOrdinaryAttack(result, name) {
+  assert.ok(result.hp < 120 && result.ids.some(id => id.startsWith('telegraph-')) &&
+    result.ids.some(id => id.startsWith('hit-')), name + ': ordinary boss must warn and hit');
+}
+const solo = new GameEngine();
+prepareBoss(solo, true);
+assertOrdinaryAttack(sampleGenericAttacks(solo), 'Solo');
+const legacy = new GameEngine();
+prepareBoss(legacy);
+const world = new GameEngine();
+const worldBoss = prepareBoss(world);
+assert.equal(typeof world.setExternallyControlledBossAttackId, 'function', 'World Boss attack owner missing');
+assert.throws(() => world.setExternallyControlledBossAttackId('not-the-current-boss'));
+world.state.enemies.push({ ...worldBoss, id: 'not-a-boss', enemyType: 'skeleton' });
+assert.throws(() => world.setExternallyControlledBossAttackId('not-a-boss'));
+world.state.enemies.pop();
+world.setExternallyControlledBossAttackId(worldBoss.id);
+assert.deepEqual(sampleGenericAttacks(world), { hp: 120, ids: [] }, 'World Boss must not receive generic warnings, projectiles or hits');
+assertOrdinaryAttack(sampleGenericAttacks(legacy), 'Concurrent independent legacy engine');
+prepareBoss(world);
+assertOrdinaryAttack(sampleGenericAttacks(world), 'Continued ordinary run resets ownership');
+
+const interrupted = new GameEngine();
+const interruptedBoss = prepareBoss(interrupted);
+const queued = sampleGenericAttacks(interrupted, 1000, 1000);
+assert.ok(queued.ids.some(id => id.startsWith('telegraph-')) && queued.hp === 120, 'Generic wind-up should be queued but not released');
+interrupted.setExternallyControlledBossAttackId(interruptedBoss.id);
+const stopped = sampleGenericAttacks(interrupted, 1050, 3600);
+assert.equal(stopped.hp, 120, 'Pending generic attack must not resolve once the external owner is set');
+assert.ok(stopped.ids.every(id => queued.ids.includes(id)), 'No new generic attack after ownership transfer');
+
+assert.ok(/engine\.continueGame\(raidSave\(engine, saveData\)\);\s*prepareArena\(engine\.state, profile\);\s*const externalBoss = engine\.state\.enemies\.find\(enemy => enemy\.enemyType === 'boss'\);\s*if \(externalBoss\) engine\.setExternallyControlledBossAttackId\(externalBoss\.id\);/.test(files.battle), 'World Boss must register its specific boss before the simulation starts');
+assert.ok(files.engine.includes('startNewGame(name: string') && /startNewGame\([^\n]*\{\s*this\.externallyControlledBossAttackId = null;/.test(files.engine) &&
+  /continueGame\([^\n]*\{\s*this\.externallyControlledBossAttackId = null;/.test(files.engine), 'Fresh and continued runs must clear external attack ownership');
+assert.ok(files.aggressiveStage.includes("engine && engine.state.status === 'playing' && boss") &&
+  !files.aggressiveStage.includes('ATTACK_READY_WINDOW_MS') &&
+  !/boss\.nextAttackTime\s*=/.test(files.aggressiveStage), 'Dedicated controller must stop on pause/terminal and not reschedule generic attacks');
+console.log('World Boss attack owner: normal Solo/legacy, independent instance, registered external owner, interrupted wind-up and reset all passed.');
 
 console.log('World-boss V4 audit passed: real touch input, isolated expanded camera-safe movement paths, pinned same-origin FBX loading, original black dragon geometry and four-device movement/dash regression are protected.');
