@@ -129,6 +129,39 @@ async function deduplicateEvidence(rootPath, entries) {
   return removed.sort((a, b) => a.removed.localeCompare(b.removed));
 }
 
+// Read-only virtual final manifest. Uses the identical selection and winner
+// functions but never unlinks or writes any evidence or manifest.
+async function projectBudget(root) {
+  const rootPath = path.resolve(root);
+  const entries = await collectEntries(rootPath);
+  if (entries.length === 0) throw new Error('No product evidence media found for projection');
+  const removed = [];
+  for (const group of duplicateHashGroups(entries)) {
+    const keep = canonicalEvidencePath(group.paths);
+    for (const duplicatePath of group.paths) {
+      if (duplicatePath !== keep) removed.push({ sha256: group.sha256, kept: keep, removed: duplicatePath });
+    }
+  }
+  removed.sort((a, b) => a.removed.localeCompare(b.removed));
+  const removedPaths = new Set(removed.map((entry) => entry.removed));
+  const files = entries.filter((entry) => !removedPaths.has(entry.path));
+  if (files.length === 0 || duplicateHashGroups(files).length) throw new Error('Uncertain evidence projection');
+  const manifest = {
+    version: 1,
+    mediaFiles: files.length,
+    uniqueMediaFiles: files.length,
+    duplicateHashes: [],
+    deduplicatedFiles: removed,
+    files,
+  };
+  const manifestBytes = Buffer.byteLength(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  const mediaBytes = files.reduce((total, entry) => total + entry.bytes, 0);
+  const totalBytes = mediaBytes + manifestBytes;
+  if (![manifestBytes, mediaBytes, totalBytes].every(Number.isSafeInteger)) throw new Error('Uncertain evidence size');
+  return { version: 1, mediaFiles: files.length, deduplicatedFiles: removed.length,
+    mediaBytes, manifestBytes, totalBytes };
+}
+
 async function createManifest(root, outputPath) {
   const rootPath = path.resolve(root);
   let files = await collectEntries(rootPath);
@@ -240,7 +273,9 @@ async function selfTest() {
 }
 
 const args = process.argv.slice(2);
-if (args.includes('--self-test')) {
+if (args[0] === '--project-budget' && args.length === 2) {
+  console.log(JSON.stringify(await projectBudget(args[1])));
+} else if (args.includes('--self-test')) {
   await selfTest();
 } else {
   const root = args[0];

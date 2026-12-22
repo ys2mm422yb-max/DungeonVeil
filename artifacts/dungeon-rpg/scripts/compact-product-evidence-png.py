@@ -7,6 +7,9 @@ from pathlib import Path
 import struct
 import tempfile
 import zlib
+import json
+import subprocess
+import time
 
 PNG = b'\x89PNG\r\n\x1a\n'
 MAX_FILE = 16 * 1024**2
@@ -68,7 +71,48 @@ def compact(data, compress):
         raise ValueError('Replacement changes decoded PNG scanlines')
     return result
 
-def run(root, savings_target, minimum_size=64*1024):
+def projected_budget(root, script, timeout_seconds=3.0):
+    result = subprocess.run(['node', str(script), '--project-budget', str(root)],
+                            capture_output=True, text=True, timeout=timeout_seconds, check=True)
+    value = json.loads(result.stdout)
+    keys = {'version', 'mediaFiles', 'deduplicatedFiles', 'mediaBytes', 'manifestBytes', 'totalBytes'}
+    if set(value) != keys or any(type(value[k]) is not int for k in keys):
+        raise ValueError('Uncertain budget projection schema')
+    if (value['version'] != 1 or value['mediaFiles'] <= 0 or value['deduplicatedFiles'] < 0
+            or value['mediaBytes'] <= 0 or value['manifestBytes'] <= 0
+            or value['totalBytes'] != value['mediaBytes'] + value['manifestBytes']):
+        raise ValueError('Uncertain budget projection values')
+    return value['totalBytes']
+
+def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0):
+    if (budget_check is None) != (budget_limit is None):
+        raise ValueError('Both budget projection inputs must be present')
+    budget_active = budget_check is not None
+    budget_remaining = budget_seconds
+    def budget_met():
+        nonlocal budget_active, budget_remaining
+        if not budget_active:
+            return False
+        started = time.monotonic()
+        try:
+            if budget_remaining <= 0:
+                raise TimeoutError('Aggregate optional projection budget exhausted')
+            total = budget_check(root, budget_remaining)
+            if time.monotonic() - started > budget_remaining:
+                raise TimeoutError('Aggregate optional projection budget exhausted')
+            if type(total) is not int or total <= 0:
+                raise ValueError('Uncertain estimate')
+            if total <= budget_limit:
+                print(f'Exact projected curated evidence budget fits: {total} <= {budget_limit}; leaving remaining PNGs unchanged', flush=True)
+                return True
+        except Exception as exc:
+            print(f'Optional budget projection unavailable; retaining legacy full savings target ({type(exc).__name__})', flush=True)
+            budget_active = False
+        finally:
+            budget_remaining -= time.monotonic() - started
+        return False
+    if budget_met():
+        return
     lib = ctypes.CDLL('libdeflate.so.0')
     lib.libdeflate_alloc_compressor.argtypes = [ctypes.c_int]
     lib.libdeflate_alloc_compressor.restype = ctypes.c_void_p
@@ -105,6 +149,11 @@ def run(root, savings_target, minimum_size=64*1024):
             saved += len(data) - len(result)
             count += 1
             print(f'{path.name}: {len(data)} -> {len(result)}; sum {saved}', flush=True)
+            # Recount after bounded groups to avoid hashing the unchanged
+            # original media on every individual replacement. Never exceed
+            # the original savings target; projection failure does not alter it.
+            if count % 8 == 0 and budget_met():
+                break
     finally:
         lib.libdeflate_free_compressor(encoder)
     print(f'Lossless IDAT pass: {count} PNGs, {saved} bytes saved; required evidence unchanged', flush=True)
@@ -139,10 +188,17 @@ if __name__ == '__main__':
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('folder', type=Path, nargs='?')
     parser.add_argument('savings', type=int, nargs='?')
+    parser.add_argument('--project-budget-script', type=Path)
+    parser.add_argument('--budget-bytes', type=int)
     args = parser.parse_args()
     if args.self_test:
         self_test()
     elif args.folder is not None and args.savings is not None and args.savings > 0:
-        run(args.folder.resolve(strict=True), args.savings)
+        if (args.project_budget_script is None) != (args.budget_bytes is None):
+            parser.error('specify both projection arguments')
+        if args.budget_bytes is not None and args.budget_bytes <= 0:
+            parser.error('budget must be positive')
+        check = None if args.project_budget_script is None else lambda root, remaining: projected_budget(root, args.project_budget_script, remaining)
+        run(args.folder.resolve(strict=True), args.savings, budget_check=check, budget_limit=args.budget_bytes)
     else:
         parser.error('specify --self-test or a folder and positive savings target')

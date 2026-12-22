@@ -102,6 +102,15 @@ Pick the smallest automated coverage that proves the defect and affected behavio
 - Release-path policy/CI edits, shared/global logic, unknown scope/history, and binding failures do not qualify. A new lane cannot retroactively clear already failed Ready evidence.
 - Keep broad regression on existing target verification/manual runs and in the final certification; use scheduled suites for extra room/asset sweeps instead of adding arbitrary rooms to unrelated fresh PRs. Reuse an existing coverage mechanism, do not add a competing scheduler.
 
+### Exact unchanged evidence reuse (small and large changes)
+
+Do not repeat a successful full or focused regression simply because an identical PR moves from Draft to Ready. The canonical expensive proof is the genuine exact merge-tree execution. Ordinary feature branch pushes are not an additional Full Game Regression trigger when the canonical PR check covers them; maintain the fixed target, manual/dedicated certification, and the reviewed critical-policy-validation exception.
+
+- For the implemented full stock lane, produce immutable attempt-scoped source receipts from the actual successful run. Bind exact repository/PR/head/base/synthetic checkout/tree/parents, normalized accepted criteria, source workflow/test/lockfile and actual runner/build/index fingerprints, independent case discovery and every originally required artifact ID/digest. Source proof is never inferred from PR body claims or mutable PR associations.
+- Ready still starts the named required workflow and fresh plan/static/Ready-only gates. Only after the complete explicitly scoped three-profile original bundle is independently verified and uploaded may those admitted iPhone, Android phone and iPad stock checks replace their pilot routes. The Android-tablet route is unchanged, and the current tablet canonical gate must pass its own tests; no tablet receipt is accepted by the three-profile bundle. Every current lane verifies exact current inputs and the original source receipt, then publishes a fresh current Ready assurance artifact. Only a successful final readback can replace its identical expensive browser test; otherwise execute the original selected full lane. If bundle discovery or upload fails before routing, existing pilot routes are retained.
+- Any changed head/base/merge tree, actual build bytes, test case/skip configuration, runner or browser, plan criteria, absent/expired/mismatched evidence, unknown history/lineage, unresolved red/cancelled/stale/retry or critical workflow/policy change requires fresh applicable coverage. No original assertion, test timeout, zero-retry policy, selected original media or independent verifier requirement is removed.
+- Keep target publication verification and full manual/final certification. Full-game reuse does not certify Product/Complete Runtime or actual native-device behavior. Apply the same exact-provenance method to other suites in reviewed follow-ups, never infer equivalence merely from identical titles.
+
 ## GitHub and Supabase maintenance
 
 Adaptive testing does not reduce repository or backend hygiene.
