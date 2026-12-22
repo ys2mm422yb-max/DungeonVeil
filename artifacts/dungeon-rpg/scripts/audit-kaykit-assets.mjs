@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const ROOT = process.cwd();
 const KAYKIT_ROOT = path.join(ROOT, 'public/assets/kaykit');
@@ -87,8 +88,17 @@ for (const biome of BIOMES) {
   if (biomeCandidates[biome.id].length < 8) throw new Error('Asset audit: insufficient candidates for ' + biome.id);
 }
 
+// Bind the published audit timestamp to the exact checkout, not runner wall time.
+const epochText = execFileSync('git', ['show', '-s', '--format=%ct', 'HEAD'], {
+  cwd: ROOT, encoding: 'utf8',
+}).trim();
+const epoch = Number(epochText);
+if (!/^\d+$/.test(epochText) || !Number.isSafeInteger(epoch) || epoch > 8640000000000) {
+  throw new Error('Asset audit: invalid checkout commit timestamp');
+}
+
 const report = {
-  generatedAt: new Date().toISOString(),
+  generatedAt: new Date(epoch * 1000).toISOString(),
   totals: {
     models: models.length,
     kaykitModels: kaykitModels.length,
