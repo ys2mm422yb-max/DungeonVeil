@@ -12,7 +12,7 @@ on:
     # Ordinary feature branches are validated on their canonical PR merge tree.
     # Preserve the fixed target, dedicated certification and this policy's own
     # critical validation lineage (remove the exception only after acceptance).
-    branches: [test/full-game-regression-pass, fix/mobile-telegraphs-room-21-50-balance, fix/ci-exact-evidence-reuse]
+    branches: [test/full-game-regression-pass, fix/mobile-telegraphs-room-21-50-balance, fix/ci-exact-ready-evidence-reuse]
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
