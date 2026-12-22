@@ -152,6 +152,28 @@ function connectionLabel(status: CoopRealtimeStatus, language: string, remote: C
   return de ? 'DUO OFFLINE' : 'DUO OFFLINE';
 }
 
+
+// Read-only directional guidance for the authored Room 1 pallet detour.
+// Keep the cue through the turn back toward the portal, not just the approach.
+function getRoom1PortalRouteHint(gameState: GameState | null, language: string): string | undefined {
+  if (!gameState || gameState.status !== 'playing' || gameState.chapter !== 1 || gameState.floor !== 1 || !gameState.roomClearReady) return undefined;
+  const { x, y } = gameState.player;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  const de = language === 'de';
+  if (y >= 395) {
+    return x < 620
+      ? (de ? 'Rechts am Hindernis vorbei.' : 'Go right around the obstacle.')
+      : (de ? 'Geradeaus bis zum Durchgang.' : 'Go straight to the passage.');
+  }
+  if (x > 505) {
+    return y >= 350
+      ? (de ? 'Jetzt links zum Portal.' : 'Now turn left toward the portal.')
+      : (de ? 'Zurück zum Durchgang.' : 'Back up to the passage.');
+  }
+  if (x < 465) return de ? 'Zum mittleren Durchgang.' : 'Return to the centre passage.';
+  return de ? 'Geradeaus ins Portal.' : 'Go straight into the portal.';
+}
+
 const TerminalStableCombatStage = React.memo(
   CombatStage,
   (previous, next) => previous.gameState === next.gameState && previous.remotePlayer === next.remotePlayer
@@ -735,12 +757,8 @@ export default function Game() {
   }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
-  // Chapter 1's first portal is visible from the center, but its direct path
-  // is blocked. Show the detour only before reaching the open right lane.
   const portalRouteHint = !duoContext && !startingRun && !roomPreparing
-    && gameState?.status === 'playing' && gameState.chapter === 1 && gameState.floor === 1
-    && gameState.roomClearReady && gameState.player.x < 560 && gameState.player.y >= 425
-    ? (language === 'de' ? 'Nimm den rechten Weg zum Portal.' : 'Take the right-hand path to the portal.')
+    ? getRoom1PortalRouteHint(gameState, language)
     : undefined;
   const tutorialSuspended = (uiState === 'game' && gameState?.status === 'paused')
     || (uiState === 'settings' && settingsReturnRef.current === 'game');
