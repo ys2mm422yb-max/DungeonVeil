@@ -174,14 +174,21 @@ jobs:
                jq -e --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" '
                  .schema_version == 1 and .event_name == "pull_request" and .draft == false
                  and .resolved_mode == "full" and .base_sha == $base and .head_sha == $head
-                 and .adaptive_plan.status == "valid" and .binding_history.status == "clear"
+                 and .adaptive_plan.status == "valid"
+                 and ((.binding_history.status == "clear") or
+                   (.binding_history.status == "binding" and .requested_mode == "full"
+                    and .adaptive_plan.risk == "critical" and (.reasons | index("explicit_full") != null)))
                ' "$receipt" >/dev/null &&
                merge_json="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" 2>/dev/null)" &&
                jq -e --arg merge "$GITHUB_SHA" --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" '
                  .sha == $merge and ([.parents[].sha] == [$base, $head])
                ' <<< "$merge_json" >/dev/null; then
             pilot=true
-            ready_pilots=true
+            if jq -e '.binding_history.status == "clear"' "$receipt" >/dev/null; then
+              ready_pilots=true
+            else
+              echo 'Binding history retained: run full tablet A/B cohorts; iPad and phone remain stock.'
+            fi
           fi
           echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           ipad_pilot="$ready_pilots"
@@ -769,6 +776,16 @@ jobs:
           fi
           timeout --signal=TERM --kill-after=30s 65m pnpm --dir "$app" exec playwright test "${args[@]}"
           cp "$app/test-results/full-game-results.json" "$stage/report.json"
+          cp "$app/test-results/.last-run.json" "$stage/last-run.json"
+          if [[ "$COHORT" == B ]]; then
+            mkdir "$stage/chapter-media"
+            for r in 01 10 11 20 21 30 31 40 41 50 51 59 60 61 69 70 71 79 80 81 89 90 91 99 100; do
+              cp -- "$app/test-results/chapter-evidence-room-$r-android-tablet-chromium.png" "$stage/chapter-media/"
+            done
+            for t in 4 8; do
+              cp -- "$app/test-results/chapter-evidence-room-11-after-${t}s-android-tablet-chromium.png" "$stage/chapter-media/"
+            done
+          fi
           cp /tmp/dungeon-veil-preview.log "$stage/preview.log"
           node "$script" receipt "$COHORT" "$EXPECTED_BUILD" "$stage/report.json" "$stage/catalog.json" > "$stage/receipt.json"
           if [[ "$COHORT" == B ]]; then
@@ -860,6 +877,29 @@ jobs:
           path: |
             artifacts/dungeon-rpg/test-results/full-game-results.json
             /tmp/dungeon-veil-preview.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-game-regression-tablet-chapter-originals-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
+          path: |
+            ${{ runner.temp }}/fgr-b/chapter-media/**
+            ${{ runner.temp }}/fgr-b/chapter-media-manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-game-regression-tablet-current-cohort-context-attempt-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 9
+          path: |
+            ${{ runner.temp }}/fgr-a/catalog.json
+            ${{ runner.temp }}/fgr-a/report.json
+            ${{ runner.temp }}/fgr-a/receipt.json
+            ${{ runner.temp }}/fgr-a/last-run.json
+            ${{ runner.temp }}/fgr-b/report.json
+            ${{ runner.temp }}/fgr-b/receipt.json
+            ${{ runner.temp }}/fgr-b/last-run.json
       - uses: actions/upload-artifact@v4
         with:
           name: player-death-success-video-${{ github.event.pull_request.head.sha }}-android-tablet-chromium

@@ -75,6 +75,11 @@ function adaptiveProductAutopilotIgnore() {
 }
 
 const productAutopilotTestIgnore = adaptiveProductAutopilotIgnore();
+// Tablet alone runs the two bounded chapter fixtures. Match exact full title
+// suffixes, not a workflow environment variable, so --list and execution agree.
+const tabletChapterTitle = /compact chapter and boss evidence stays readable on the supported portrait device \(tablet rooms (?:1–59|60–100)\)$/;
+const legacyChapterTitle = /compact chapter and boss evidence stays readable on the supported portrait device$/;
+
 
 export default defineConfig({
   testDir: './tests',
@@ -103,6 +108,7 @@ export default defineConfig({
   projects: [
     {
       name: 'iphone-webkit',
+      grepInvert: tabletChapterTitle,
       use: {
         browserName: 'webkit',
         viewport: { width: 393, height: 852 },
@@ -114,6 +120,7 @@ export default defineConfig({
     },
     {
       name: 'android-chromium',
+      grepInvert: tabletChapterTitle,
       use: {
         browserName: 'chromium',
         viewport: { width: 412, height: 915 },
@@ -125,7 +132,7 @@ export default defineConfig({
     },
     {
       name: 'ipad-portrait-webkit',
-      grepInvert: /new run renders responsive combat controls and stays stable/,
+      grepInvert: [/new run renders responsive combat controls and stays stable/, tabletChapterTitle],
       use: {
         browserName: 'webkit',
         viewport: { width: 820, height: 1180 },
@@ -137,6 +144,7 @@ export default defineConfig({
     },
     {
       name: 'android-tablet-chromium',
+      grepInvert: legacyChapterTitle,
       use: {
         browserName: 'chromium',
         viewport: { width: 800, height: 1280 },

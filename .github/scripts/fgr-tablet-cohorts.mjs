@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
+import {inflateSync} from 'node:zlib';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -12,6 +13,10 @@ const A = new Set('visual-room-chunks visual-audit block-20-main-menu guild-mail
 const B = new Set('kaykit-chapter-evidence upgrade-prestige-visual autopilot-product-journeys spectator-performance player-death-state solo-equipment-legacy guild-raid-lobby-mobile run-gift-authority visible-upgrade-prestige guild-raid-language-portals main-menu-reference solo-equipment-resume mobile-resource-upgrade transient-ui-visual-audit spectator-death-state reduced-motion-menu equipment-responsive profile-layout'.split(' '));
 const ipad=project==='ipad-portrait-webkit';
 const phone=project==='android-chromium';
+const tablet=!phone&&!ipad;
+const CHAPTER_TITLES=['compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 1–59)','compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 60–100)'].sort();
+const CHAPTER_ROOMS=[1,10,11,20,21,30,31,40,41,50,51,59,60,61,69,70,71,79,80,81,89,90,91,99,100];
+const CHAPTER_MEDIA=[...CHAPTER_ROOMS.map(r=>`chapter-evidence-room-${String(r).padStart(2,'0')}-${project}.png`),...['4','8'].map(t=>`chapter-evidence-room-11-after-${t}s-${project}.png`)].sort();
 if(ipad){ const transfer='companion-free-movement-evidence'; assert(A.delete(transfer)); assert(!B.has(transfer)); B.add(transfer); }
 if(phone){ const transfer='autopilot-product-journeys'; assert(B.delete(transfer)); assert(!A.has(transfer)); A.add(transfer); }
 const skipTitle = 'Block 20 installed iPhone menu preserves portrait and touch through lifecycle';
@@ -62,7 +67,7 @@ function enumerate(j){
  function visit(suites){ for(const s of suites){for(const x of s.specs??[]){
   assert.equal(x.tests.length,1);
   const t=x.tests[0]; const file=path.basename(x.file);
-  assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project);
+  assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project); if(tablet)assert.equal(t.projectId,project);
   const stem=file.replace(/\.spec\.mjs$/,''); assert(A.has(stem)!==B.has(stem));
   rows.push({id:x.id,file,title:x.title,...(phone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
  } visit(s.suites??[]);}}
@@ -73,12 +78,14 @@ function enumerate(j){
 const key=r=>JSON.stringify([r.id,r.file,r.title,r.group,...(phone?[r.line,r.column]:[])]);
 const keys=rows=>rows.map(key).sort();
 function proof(j,a){
- const m=j.config.metadata;
+ for(const c of (tablet?[j.config,...j.config.projects]:[j.config])) {
+ const m=c.metadata;
  assert.equal(m.ci.commitHash,a.checkout); assert.equal(m.gitCommit.hash,a.checkout);
  assert.equal(m.ci.prBaseHash,a.parents[0]);
  assert.equal(m.gitCommit.subject,`Merge ${a.parents[1]} into ${a.parents[0]}`);
  assert.equal(m.ci.prHref,`https://github.com/${repo}/pull/${a.number}`);
  assert.equal(m.ci.buildHref,`https://github.com/${repo}/actions/runs/${a.run}`);
+ }
 }
 function validateShard(j,a,g,expected){
  proof(j,a); const rows=enumerate(j);
@@ -88,6 +95,7 @@ function validateShard(j,a,g,expected){
   const skip=(file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
    || (phone && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1);
   assert.equal(t.results.length,1); assert.equal(t.results[0].retry,0);
+  if(tablet){assert.deepEqual(t.results[0].errors,[]); assert(!t.results[0].error); assert.equal(t.results[0].parallelIndex,0); assert(Number.isSafeInteger(t.results[0].workerIndex)&&t.results[0].workerIndex>=0); assert(Number.isFinite(t.results[0].duration)&&t.results[0].duration>=0);}
   assert.equal(t.results[0].status,skip?'skipped':'passed');
   assert.equal(t.expectedStatus,skip?'skipped':'passed'); assert.equal(t.status,skip?'skipped':'expected');
  }
@@ -95,8 +103,22 @@ function validateShard(j,a,g,expected){
  assert.equal(skips,g==='A'?(phone?2:1):0);
  assert.deepEqual([j.stats.expected,j.stats.skipped,j.stats.unexpected,j.stats.flaky],[rows.length-skips,skips,0,0]);
 }
+function normalizedTabletConfig(config,{catalog=false}={}){
+ const {metadata,reporter,projects,...core}=config;assert.equal(core.workers,1);assert.equal(core.shard??null,null);
+ const strip=m=>{const {actualWorkers,...rest}=m??{};if(catalog){assert(actualWorkers===undefined||actualWorkers===1);const {ci,gitCommit,gitDiff,...configured}=rest;return configured}assert.equal(actualWorkers,1);return rest;};
+ assert(Array.isArray(projects));assert.equal(projects.filter(p=>p.name===project).length,1);for(const p of projects){assert.equal(p.retries,0);assert.equal(p.repeatEach,1);}
+ return {...core,metadata:strip(metadata),projects:projects.map(({metadata,...p})=>({...p,metadata:strip(metadata)}))};
+}
 function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const rows=enumerate(cat);
+ if(tablet){
+  assert.deepEqual([cat.stats.expected,cat.stats.skipped,cat.stats.unexpected,cat.stats.flaky],[0,rows.length,0,0]);
+  for(const x of rows){assert.deepEqual(x.t.results,[]);assert.equal(x.t.expectedStatus,'passed');}
+  const cfg=normalizedTabletConfig(cat.config,{catalog:true});
+  assert.deepEqual(normalizedTabletConfig(ar.config,{catalog:true}),cfg);assert.deepEqual(normalizedTabletConfig(br.config,{catalog:true}),cfg);assert.deepEqual(normalizedTabletConfig(ar.config),normalizedTabletConfig(br.config));
+  const chapterRows=rows.filter(x=>x.file==='kaykit-chapter-evidence.spec.mjs');
+  assert.deepEqual(chapterRows.map(x=>x.title).sort(),CHAPTER_TITLES,'tablet chapter exact scope drift');assert(chapterRows.every(x=>x.group==='B'),'chapter cohort drift');
+ }
  // The Settings safe-area regression is a required Cohort A case on every profile.
  const settingsRows=rows.filter(x=>x.file==='block-20-main-menu.spec.mjs' && x.title==='Block 20 Settings header and back button clear the portrait top safe area');
  assert.equal(settingsRows.length,1);
@@ -104,7 +126,7 @@ function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const audioRows=rows.filter(x=>x.file===soloAudioFile && x.title===soloAudioTitle);
  assert.equal(audioRows.length,expectSoloAudio?1:0);
  if(expectSoloAudio) assert.equal(audioRows[0].group,'B');
- const expectedCounts=phone?[46,31]:ipad?[35,41]:[43,34];
+ const expectedCounts=phone?[46,31]:ipad?[35,41]:[43,35];
  if(expectSoloAudio) expectedCounts[1]++;
 
  assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
@@ -123,20 +145,44 @@ function publish(target,report){
  try{ const temp=path.join(dir,'report.json');fs.writeFileSync(temp,JSON.stringify(report),{flag:'wx'});fs.linkSync(temp,target);}
  finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
-export {A,B,configuration,enumerate,join,requiresSoloAudioCase};
+function lastRunProof(dir){const raw=fs.readFileSync(path.join(dir,'last-run.json'));assert.deepEqual(JSON.parse(raw),{status:'passed',failedTests:[]},'last-run marker not passed');return fingerprint(raw);}
+const CRC_TABLE=Uint32Array.from({length:256},(_,i)=>{let r=i;for(let k=0;k<8;k++)r=(r>>>1)^((r&1)?0xedb88320:0);return r>>>0;});
+function pngCrc(b){let crc=0xffffffff;for(const byte of b)crc=(crc>>>8)^CRC_TABLE[(crc^byte)&255];return (crc^0xffffffff)>>>0;}
+function validateTabletPng(b){
+ assert.equal(b.subarray(0,8).toString('hex'),'89504e470d0a1a0a');let off=8,width,height,channels,pngDone=false,hadHeader=false,hadData=false,dataEnded=false;const data=[];
+ while(off<b.length){assert(off+12<=b.length,'truncated PNG chunk');const len=b.readUInt32BE(off),end=off+12+len;assert(end<=b.length,'truncated PNG data');const type=b.toString('ascii',off+4,off+8),payload=b.subarray(off+8,end-4);assert(/^[A-Za-z]{4}$/.test(type),'bad PNG chunk name');assert.equal(pngCrc(b.subarray(off+4,end-4)),b.readUInt32BE(end-4),'PNG CRC mismatch');
+  if(!hadHeader){assert.equal(type,'IHDR');assert.equal(len,13);width=payload.readUInt32BE(0);height=payload.readUInt32BE(4);assert.equal(width,1600);assert.equal(height,2560);assert.equal(payload[8],8);assert([2,6].includes(payload[9]),'unexpected screenshot color type');channels=payload[9]===2?3:4;assert.deepEqual([...payload.subarray(10)], [0,0,0]);hadHeader=true;}
+  else if(type==='IDAT'){assert(!dataEnded);hadData=true;data.push(payload);}
+  else if(type==='IEND'){assert(hadData&&len===0&&end===b.length,'incomplete PNG IEND');pngDone=true;break;}
+  else{assert(type!=='IHDR'&&(type==='PLTE'||type[0]===type[0].toLowerCase()),'unknown critical PNG chunk');if(hadData)dataEnded=true;}
+  off=end;
+ }
+ assert(pngDone&&hadData,'missing complete image');const compressed=Buffer.concat(data),stride=width*channels+1,expected=stride*height;
+ const decoded=inflateSync(compressed,{maxOutputLength:expected+1,info:true});assert.equal(decoded.buffer.length,expected,'PNG image size');assert.equal(decoded.engine.bytesWritten,compressed.length,'PNG trailing deflate bytes');for(let y=0;y<height;y++)assert(decoded.buffer[y*stride]<=4,'invalid scanline filter');return {width,height};
+}
+function chapterManifest(dir){
+ const d=path.join(dir,'chapter-media');assert(fs.lstatSync(d).isDirectory()&&!fs.lstatSync(d).isSymbolicLink());
+ assert.deepEqual(fs.readdirSync(d).sort(),CHAPTER_MEDIA,'chapter original membership drift');
+ const entries=CHAPTER_MEDIA.map(name=>{const f=path.join(d,name);const st=fs.lstatSync(f);assert(st.isFile()&&!st.isSymbolicLink()&&st.size>=33&&st.size<=16*1024*1024,'invalid chapter PNG size');const b=fs.readFileSync(f);const {width,height}=validateTabletPng(b);return {name,bytes:b.length,sha256:fingerprint(b),width,height};});
+ return Buffer.from(JSON.stringify({version:1,project,entries})+'\n');
+}
+function createTabletProof(g,reportPath){const dir=path.dirname(reportPath);const lastRunSha256=lastRunProof(dir);if(g==='A')return {lastRunSha256};const raw=chapterManifest(dir);fs.writeFileSync(path.join(dir,'chapter-media-manifest.json'),raw,{flag:'wx'});return {lastRunSha256,chapterMediaManifestSha256:fingerprint(raw)};}
+function verifyTabletProof(g,reportPath,receipt){const dir=path.dirname(reportPath);assert.equal(receipt.lastRunSha256,lastRunProof(dir));delete receipt.lastRunSha256;if(g==='B'){const raw=fs.readFileSync(path.join(dir,'chapter-media-manifest.json'));assert.equal(receipt.chapterMediaManifestSha256,fingerprint(raw));assert.deepEqual(raw,chapterManifest(dir));delete receipt.chapterMediaManifestSha256;}else assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
  if(mode==='args') {
   const [g]=args;assert(['A','B','ALL'].includes(g));
   for(const x of [...configuration,...(g==='ALL'?[]:[...(g==='A'?A:B)].map(s=>`tests/${s.replaceAll('-','[-]')}[.]spec[.]mjs$`))])console.log(x);
  }else if(mode==='receipt'){
-  const [g,build]=args;assert(['A','B'].includes(g));const report=fs.readFileSync(args[2]); const a=authority(build); proof(JSON.parse(report),a); console.log(JSON.stringify({...a,group:g,reportSha256:fingerprint(report),...(g==='A'?{catalogSha256:fingerprint(fs.readFileSync(args[3]))}:{})}));
+  const [g,build]=args;assert(['A','B'].includes(g));const report=fs.readFileSync(args[2]); const a=authority(build); proof(JSON.parse(report),a); console.log(JSON.stringify({...a,group:g,reportSha256:fingerprint(report),...(g==='A'?{catalogSha256:fingerprint(fs.readFileSync(args[3]))}:{}),...(tablet?createTabletProof(g,args[2]):{})}));
  }else if(mode==='join'){
   const [catalog,aReport,bReport,receiptA,receiptB,build,out]=args;
   const ar=fs.readFileSync(aReport),br=fs.readFileSync(bReport);const ra=read(receiptA),rb=read(receiptB);
   const cat=fs.readFileSync(catalog);assert.equal(ra.catalogSha256,fingerprint(cat));assert(!Object.hasOwn(rb,'catalogSha256'));delete ra.catalogSha256;
   assert.equal(ra.reportSha256,fingerprint(ar));assert.equal(rb.reportSha256,fingerprint(br));
   delete ra.reportSha256;delete rb.reportSha256;
+  if(tablet){verifyTabletProof('A',aReport,ra);verifyTabletProof('B',bReport,rb);}
   const a=authority(build);
   const expectSoloAudio=requiresSoloAudioCase(git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`));
   publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio}));

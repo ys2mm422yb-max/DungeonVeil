@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises';
+import { performance } from 'node:perf_hooks';
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
 
@@ -72,9 +73,11 @@ async function startSolo(page) {
   await waitForPaintedCanvas(page);
 }
 
-async function loadRoom(page, room) {
+async function loadRoom(page, room, markPhase) {
   await page.evaluate(nextRoom => window.__dungeonVeilRuntimeEvidence.loadRoom(nextRoom, 'solo'), room);
+  markPhase('loadRequest');
   await expect.poll(() => page.evaluate(() => window.__dungeonVeilRuntimeEvidence.snapshot()?.floor), { timeout: 30_000 }).toBe(room);
+  markPhase('floorReady');
   await expect.poll(
     () => page.evaluate(expectedRoom => {
       const state = document.documentElement.dataset;
@@ -82,32 +85,42 @@ async function loadRoom(page, room) {
     }, room),
     { timeout: 60_000 },
   ).toBe(true);
+  markPhase('rendererReady');
   await expect(page.getByText(`RAUM ${room}/${CHAPTER_ROOMS}`, { exact: false }).first()).toBeVisible({ timeout: 30_000 });
+  markPhase('roomLabel');
 
   await waitForPaintedCanvas(page);
+  markPhase('paintedCanvas');
   const respawned = await page.evaluate(nextRoom => window.__dungeonVeilRuntimeEvidence.loadRoom(nextRoom, 'solo'), room);
   expect(respawned?.livingEnemies, `Room ${room} did not respawn an active encounter`).toBeGreaterThan(0);
+  markPhase('respawn');
   await page.waitForTimeout(220);
+  markPhase('postRespawnWarmup');
 
   const snapshot = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence.snapshot());
   expect(snapshot?.livingEnemies, `Room ${room} has no active encounter after renderer warmup`).toBeGreaterThan(0);
+  markPhase('activeEncounter');
   return snapshot;
 }
 
-async function captureRoom11StallSequence(page, projectName) {
+async function captureRoom11StallSequence(page, projectName, markPhase) {
   await page.waitForTimeout(4_100);
+  markPhase('room11FirstDelay');
   await page.screenshot({
     path: `${OUTPUT}/chapter-evidence-room-11-after-4s-${projectName}.png`,
     fullPage: false,
   });
+  markPhase('room11FirstScreenshot');
   await page.waitForTimeout(4_100);
+  markPhase('room11SecondDelay');
   await page.screenshot({
     path: `${OUTPUT}/chapter-evidence-room-11-after-8s-${projectName}.png`,
     fullPage: false,
   });
+  markPhase('room11SecondScreenshot');
 }
 
-test('compact chapter and boss evidence stays readable on the supported portrait device', async ({ page }, testInfo) => {
+async function chapterEvidence(page, testInfo, rooms) {
   test.setTimeout(480_000);
   const issues = [];
   page.on('pageerror', error => issues.push(`pageerror: ${error.message}`));
@@ -118,16 +131,50 @@ test('compact chapter and boss evidence stays readable on the supported portrait
     issues.push(`console: ${text}`);
   });
 
+  const bootStarted = performance.now();
   await startSolo(page);
   await mkdir(OUTPUT, { recursive: true });
-  for (const room of EVIDENCE_ROOMS) {
-    await loadRoom(page, room);
-    await page.screenshot({
-      path: `${OUTPUT}/chapter-evidence-room-${String(room).padStart(2, '0')}-${testInfo.project.name}.png`,
-      fullPage: false,
-    });
-    if (room === 11) await captureRoom11StallSequence(page, testInfo.project.name);
+  console.log('[chapter-timing] ' + JSON.stringify({
+    project: testInfo.project.name, phase: 'boot', elapsedMs: Math.round(performance.now() - bootStarted),
+  }));
+  for (const room of rooms) {
+    const roomStarted = performance.now();
+    let last = roomStarted;
+    const phases = {};
+    let completed = false;
+    const markPhase = (name) => {
+      const now = performance.now();
+      phases[name] = Math.round(now - last);
+      last = now;
+    };
+    console.log('[chapter-timing] ' + JSON.stringify({ project: testInfo.project.name, room, state: 'start' }));
+    try {
+      await loadRoom(page, room, markPhase);
+      await page.screenshot({
+        path: `${OUTPUT}/chapter-evidence-room-${String(room).padStart(2, '0')}-${testInfo.project.name}.png`,
+        fullPage: false,
+      });
+      markPhase('screenshot');
+      if (room === 11) await captureRoom11StallSequence(page, testInfo.project.name, markPhase);
+      completed = true;
+    } finally {
+      const now = performance.now();
+      console.log('[chapter-timing] ' + JSON.stringify({
+        project: testInfo.project.name, room, state: completed ? 'complete' : 'incomplete',
+        elapsedMs: Math.round(now - roomStarted), phases, unmarkedMs: Math.round(now - last),
+      }));
+    }
   }
 
   expect(issues, issues.join('\n')).toEqual([]);
+}
+
+test('compact chapter and boss evidence stays readable on the supported portrait device', async ({ page }, testInfo) => {
+  await chapterEvidence(page, testInfo, EVIDENCE_ROOMS);
+});
+test('compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 1–59)', async ({ page }, testInfo) => {
+  await chapterEvidence(page, testInfo, EVIDENCE_ROOMS.slice(0, 12));
+});
+test('compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 60–100)', async ({ page }, testInfo) => {
+  await chapterEvidence(page, testInfo, EVIDENCE_ROOMS.slice(12));
 });

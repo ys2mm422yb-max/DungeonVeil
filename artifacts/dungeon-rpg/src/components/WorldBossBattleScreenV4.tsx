@@ -117,9 +117,18 @@ function snapshot(state: GameState): GameState {
   };
 }
 
-export function WorldBossBattleScreen({ event, saveData, language, onClose, onBossUpdated }: Props) {
+export function WorldBossBattleScreen(props: Props) {
+  return <WorldBossAttemptScreen key={props.event.id} {...props} />;
+}
+
+function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpdated }: Props) {
   const de = language === 'de';
-  const profile = useMemo(() => worldBossRotationProfile(event), [event]);
+  // The engine and the stage's one-shot readiness signal belong to the same mounted attempt.
+  // Refreshes can replace parent save, event, and callback objects without starting a new fight.
+  const [attemptInputs] = useState(() => ({ event, saveData, profile: worldBossRotationProfile(event) }));
+  const { profile } = attemptInputs;
+  const onBossUpdatedRef = useRef(onBossUpdated);
+  useEffect(() => { onBossUpdatedRef.current = onBossUpdated; }, [onBossUpdated]);
   const engineRef = useRef<GameEngine | null>(null);
   const finishedRef = useRef(false);
   const readyRef = useRef(false);
@@ -188,6 +197,7 @@ export function WorldBossBattleScreen({ event, saveData, language, onClose, onBo
   }, [phase]);
 
   useEffect(() => {
+    const { event, saveData, profile } = attemptInputs;
     let disposed = false;
     let frame = 0;
     let lastPaint = 0;
@@ -237,7 +247,7 @@ export function WorldBossBattleScreen({ event, saveData, language, onClose, onBo
         setRemainingGlobalHp(nextHp);
         phaseRef.current = 'result';
         setPhase('result');
-        onBossUpdated(nextHp, result.defeated);
+        onBossUpdatedRef.current(nextHp, result.defeated);
       } catch (caught) {
         if (disposed) return;
         setSubmitError(caught instanceof Error ? caught.message : String(caught));
@@ -295,7 +305,7 @@ export function WorldBossBattleScreen({ event, saveData, language, onClose, onBo
       engineRef.current = null;
       clearWorldBossLoadFailure();
     };
-  }, [event.current_hp, event.id, onBossUpdated, profile, saveData]);
+  }, [attemptInputs]);
 
   const boss = state?.enemies.find(enemy => enemy.enemyType === 'boss');
   const bossPercent = boss && boss.maxHp > 0 ? Math.max(0, Math.min(100, boss.hp / boss.maxHp * 100)) : 0;
