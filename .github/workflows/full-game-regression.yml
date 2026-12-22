@@ -1219,6 +1219,7 @@ jobs:
             browser: chromium
     env:
       BROWSER_PROJECT: ${{ matrix.project }}
+      DUNGEON_VEIL_FOCUSED_EVIDENCE: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4

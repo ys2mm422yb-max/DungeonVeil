@@ -297,11 +297,33 @@ function selfTest() {
     "needs.fgr-plan.outputs.mode == 'full'",
     "needs.fgr-plan.outputs.mode == 'focused'",
     'focused-worldboss-evidence-',
+    "DUNGEON_VEIL_FOCUSED_EVIDENCE: '1'",
     'full-game-regression-selection-${{ github.event.pull_request.head.sha || github.sha }}',
   ]) {
     if (!workflow.includes(contract)) throw new Error(`FGR workflow selection contract missing: ${contract}`);
   }
+  const mockImageBytes=Buffer.from('receipt unit-test bytes (not browser evidence)');
+  const active={status:'playing',hp:50,x:1,y:2};
+  const receipt={version:1,sha256:createHash('sha256').update(mockImageBytes).digest('hex'),before:active,after:active};
+  validateActiveArenaReceipt(receipt,mockImageBytes);
+  for(const bad of [
+    {...receipt,before:{...active,hp:0}},
+    {...receipt,after:{...active,status:'gameover'}},
+    {...receipt,sha256:'b'.repeat(64)},
+    {...receipt,version:0},
+    {...receipt,after:null},
+  ]) assert.throws(()=>validateActiveArenaReceipt(bad,mockImageBytes));
   console.log('Adaptive Full Game Regression selector self-test passed.');
+}
+
+function validateActiveArenaReceipt(receipt,png) {
+  assert.equal(receipt.version,1);
+  assert.equal(receipt.sha256,createHash('sha256').update(png).digest('hex'));
+  for(const sample of [receipt.before,receipt.after]){
+    assert.equal(sample?.status,'playing');
+    assert(Number.isFinite(sample.hp)&&sample.hp>0);
+    assert(Number.isFinite(sample.x)&&Number.isFinite(sample.y));
+  }
 }
 
 function verifyFocusedEvidence(){
@@ -318,34 +340,49 @@ function verifyFocusedEvidence(){
   assert.equal(rows[0].tests.length,1);
   const t=rows[0].tests[0];assert.equal(t.projectName,profile);assert.equal(t.expectedStatus,'passed');assert.equal(t.status,'expected');
   assert.equal(t.results.length,1);const r=t.results[0];assert.equal(r.retry,0);assert.equal(r.status,'passed');
-  const shots=r.attachments.filter(a=>a.name==='worldboss-block1-ready.png'&&a.contentType==='image/png');
-  assert.equal(shots.length,1,'original arena screenshot required');
-  const shot=shots[0];
-  let png;
-  if(shot.path){
-    const base=fs.realpathSync(path.dirname(reportPath));
-    const actual=fs.realpathSync(shot.path);
-    assert(actual.startsWith(base+path.sep),'attachment must be in the original test output');
-    png=fs.readFileSync(actual);
-  } else {
-    assert(typeof shot.body==='string'&&shot.body.length>0);
-    png=Buffer.from(shot.body,'base64');
+  function attachment(name, type) {
+    const matches=r.attachments.filter(a=>a.name===name&&a.contentType===type);
+    assert.equal(matches.length,1,`original ${name} required`);
+    const item=matches[0];
+    if(item.path){
+      const base=fs.realpathSync(path.dirname(reportPath));
+      const actual=fs.realpathSync(item.path);
+      assert(actual.startsWith(base+path.sep),'attachment must be in the original test output');
+      return fs.readFileSync(actual);
+    }
+    assert(typeof item.body==='string'&&item.body.length>0);
+    return Buffer.from(item.body,'base64');
   }
-  assert(png.length>4000,'arena evidence must not be empty');
-  assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
-  assert.equal(png.subarray(12,16).toString(),'IHDR');
-  assert(png.readUInt32BE(16)>0&&png.readUInt32BE(20)>0);
+  function pngAttachment(name) {
+    const png=attachment(name,'image/png');
+    assert(png.length>4000,'arena evidence must not be empty');
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');
+    assert.equal(png.subarray(12,16).toString(),'IHDR');
+    assert(png.readUInt32BE(16)>0&&png.readUInt32BE(20)>0);
+    return png;
+  }
+  // The old final paint attachment may contain the genuine end-of-fight
+  // result screen; never accept it alone as evidence of an active arena.
+  const legacy=pngAttachment('worldboss-block1-ready.png');
+  const png=pngAttachment('worldboss-block1-active.png');
+  const receiptBytes=attachment('worldboss-block1-active.json','application/json');
+  const receipt=JSON.parse(receiptBytes.toString('utf8'));
+  validateActiveArenaReceipt(receipt,png);
   const checkout=arg('--checkout'),indexHash=arg('--served-index-sha');
   assert.match(checkout,/^[a-f0-9]{40}$/);assert.match(indexHash,/^[a-f0-9]{64}$/);
   assert.equal(report.config.metadata.gitCommit.hash,checkout);
   assert.equal(report.config.metadata.ci.commitHash,checkout);
 
   fs.mkdirSync(out,{recursive:false});
-  fs.writeFileSync(path.join(out,'worldboss-block1-ready.png'),png,{flag:'wx'});
+  fs.writeFileSync(path.join(out,'worldboss-block1-ready.png'),legacy,{flag:'wx'});
+  fs.writeFileSync(path.join(out,'worldboss-block1-active.png'),png,{flag:'wx'});
+  fs.writeFileSync(path.join(out,'worldboss-block1-active.json'),receiptBytes,{flag:'wx'});
   fs.copyFileSync(reportPath,path.join(out,'full-game-results.json'),fs.constants.COPYFILE_EXCL);
   fs.writeFileSync(path.join(out,'manifest.json'),JSON.stringify({
     profile,checkout,indexHash,caseId:rows[0].id,reportSha256:createHash('sha256').update(fs.readFileSync(reportPath)).digest('hex'),
-    screenshotSha256:createHash('sha256').update(png).digest('hex')
+    activeScreenshotSha256:createHash('sha256').update(png).digest('hex'),
+    activeReceiptSha256:createHash('sha256').update(receiptBytes).digest('hex'),
+    historicalFinalScreenshotSha256:createHash('sha256').update(legacy).digest('hex')
   },null,2),{flag:'wx'});
 }
 
