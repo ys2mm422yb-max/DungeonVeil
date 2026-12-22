@@ -81,6 +81,7 @@ The executable selector, not prose alone, makes the final decision:
 
 - `omit` is allowed only when the canonical adaptive-plan validator passes, GitHub-derived exact base/head changed files are non-empty and every file matches the narrow selector allowlist, and the trusted Full Game Regression history lookup reports no failed, cancelled, timed-out, stale, or action-required run for the PR.
 - Missing, duplicated, malformed, contradictory, placeholder, or understated declarations fail closed to the historical Draft/Ready breadth.
+- A valid explicit `full` request always retains full FGR, including Draft PRs with cancelled, failed, unknown history or an invalid adaptive plan. The exact receipt preserves those statuses and the separate plan gate still has to pass; a higher requested scope cannot silently fall back to fewer tests.
 - An unavailable, incomplete, or ambiguous binding-history lookup fails closed. A historically relevant red, cancelled, stale, or missing gate remains mandatory after a fix.
 - Out-of-scope runtime, UI, gameplay, renderer, WebGL, assets, browser specs/configuration, shared build/dependencies, workflow, selector and validator/policy changes fail closed. Draft PRs get the existing two-phone smoke and Ready PRs get the full four-device regression unless the focused allowlist below applies.
 - Target-branch pushes and manual executions remain complete four-device runs.

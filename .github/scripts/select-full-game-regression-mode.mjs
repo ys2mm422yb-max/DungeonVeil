@@ -125,6 +125,15 @@ function resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindi
     reasons.push(`selection_${selection.status}_fail_closed`);
     return { requested: selection.requested, resolved: fallback, reasons };
   }
+  // An explicit valid full request is already the maximum coverage; an
+  // invalid plan or binding/unknown history must never reduce it to Draft smoke.
+  // Leave the actual statuses in the receipt and keep separate plan gates.
+  if (selection.requested === 'full') {
+    reasons.push('explicit_full');
+    if (adaptivePlan.status !== 'valid') reasons.push('adaptive_plan_invalid_full');
+    if (bindingHistory.status !== 'clear') reasons.push(`binding_history_${bindingHistory.status}_full`);
+    return { requested: 'full', resolved: 'full', reasons };
+  }
   if (adaptivePlan.status !== 'valid') {
     reasons.push('adaptive_plan_invalid_fail_closed');
     return { requested: selection.requested, resolved: fallback, reasons };
@@ -132,9 +141,6 @@ function resolveMode({ eventName, draft, body, changedFiles, adaptivePlan, bindi
   if (bindingHistory.status !== 'clear') {
     reasons.push(`binding_history_${bindingHistory.status}_fail_closed`);
     return { requested: selection.requested, resolved: fallback, reasons };
-  }
-  if (selection.requested === 'full') {
-    return { requested: 'full', resolved: 'full', reasons: ['explicit_full'] };
   }
   if (selection.requested === 'smoke') {
     return {
@@ -251,6 +257,13 @@ function selfTest() {
   expectResolution({ ...base, adaptivePlan: { status: 'invalid' }, changedFiles: ['docs/README.md'] }, 'smoke', 'invalid adaptive plan');
   expectResolution({ ...base, bindingHistory: { status: 'binding', conclusions: ['failure'] }, changedFiles: ['docs/README.md'] }, 'smoke', 'binding failure');
   expectResolution({ ...base, bindingHistory: { status: 'unknown', conclusions: ['unknown'] }, changedFiles: ['docs/README.md'] }, 'smoke', 'unknown binding history');
+  const explicitFull = {...base, body:selectionBlock('full'), changedFiles:['.github/workflows/full-game-regression.yml']};
+  expectResolution(explicitFull,'full','explicit Draft full stays full');
+  expectResolution({...explicitFull,bindingHistory:{status:'binding',conclusions:['cancelled']}},'full','explicit Draft full with cancelled history');
+  expectResolution({...explicitFull,bindingHistory:{status:'binding',conclusions:['failure']}},'full','explicit Draft full with failed history');
+  expectResolution({...explicitFull,bindingHistory:{status:'unknown',conclusions:['unknown']}},'full','explicit Draft full with unknown history');
+  expectResolution({...explicitFull,adaptivePlan:{status:'invalid'},bindingHistory:{status:'binding',conclusions:['cancelled']}},'full','explicit full with invalid plan and binding history');
+  expectResolution({...explicitFull,draft:false,bindingHistory:{status:'binding',conclusions:['timed_out']}},'full','explicit Ready full with historical timeout');
   expectResolution({ ...base, eventName: 'push', changedFiles: [] }, 'full', 'target push');
   expectResolution({ ...base, eventName: 'workflow_dispatch', changedFiles: [] }, 'full', 'manual run');
 
