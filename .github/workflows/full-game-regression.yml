@@ -13,6 +13,8 @@ on:
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
+      - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
       - 'docs/ADAPTIVE_TEST_POLICY.md'
@@ -24,6 +26,8 @@ on:
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
+      - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
       - 'artifacts/dungeon-rpg/**'
       - 'docs/ADAPTIVE_TEST_POLICY.md'
@@ -512,10 +516,34 @@ jobs:
           done
           curl --fail "$DUNGEON_VEIL_URL" > /dev/null
           GREP_INVERT='rooms 1-50 produce stable visual evidence across the full run|full room visual evidence'
-          timeout --signal=TERM --kill-after=30s 65m pnpm --dir artifacts/dungeon-rpg exec playwright test \
-            --config=playwright.regression.config.mjs \
-            --project="$BROWSER_PROJECT" \
-            --grep-invert "$GREP_INVERT"
+          if [[ "$BROWSER_PROJECT" == android-tablet-chromium ]]; then
+            timeout --signal=TERM --kill-after=30s 65m bash -c 'cd artifacts/dungeon-rpg && exec bash ../../.github/scripts/fgr-chapter-first/run-chapter-first.sh'
+          else
+            timeout --signal=TERM --kill-after=30s 65m pnpm --dir artifacts/dungeon-rpg exec playwright test \
+              --config=playwright.regression.config.mjs \
+              --project="$BROWSER_PROJECT" \
+              --grep-invert "$GREP_INVERT"
+          fi
+      - name: Recover stranded tablet chapter originals after interrupted complement
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staged="$RUNNER_TEMP/fgr-tablet-chapter-first-proof/stage/chapter-files"
+          if [[ -d "$staged" ]]; then
+            dest="artifacts/dungeon-rpg/test-results/chapter-interrupted"
+            mkdir -p "$(dirname "$dest")"
+            test ! -e "$dest"
+            mv "$staged" "$dest"
+          fi
+      - name: Preserve tablet FGR partition report originals
+        if: always() && matrix.project == 'android-tablet-chromium' && needs.fgr-plan.outputs.tablet-pilot != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dungeon-veil-fgr-chapter-first-reports-${{ matrix.project }}
+          path: ${{ runner.temp }}/fgr-tablet-chapter-first-proof/*.json
+          if-no-files-found: warn
+          retention-days: 5
       - name: Build compact Playwright failure summary
         if: (needs.fgr-plan.outputs.tablet-pilot != 'true' || matrix.project != 'android-tablet-chromium') && (needs.fgr-plan.outputs.ipad-pilot != 'true' || matrix.project != 'ipad-portrait-webkit') && (needs.fgr-plan.outputs.phone-pilot != 'true' || matrix.project != 'android-chromium') && (steps.browser-tests.outcome == 'failure')
         shell: bash
