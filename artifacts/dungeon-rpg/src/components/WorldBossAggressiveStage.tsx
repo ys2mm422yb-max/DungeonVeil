@@ -27,7 +27,6 @@ type ActiveBreath = {
 
 const RELEASE_DELAY_MS = 320;
 const PURSUIT_SPEED = 82;
-const ATTACK_READY_WINDOW_MS = 720;
 const ATTACK_GAP_MS = 980;
 const BREATH_WINDUP_MS = 760;
 const BREATH_TRAVEL_MS = 820;
@@ -179,7 +178,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
       const engine = engineRef.current;
       const boss = engine?.state.enemies.find(enemy => enemy.enemyType === 'boss' && enemy.hp > 0);
 
-      if (engine && boss && releasedAtRef.current > 0 && now >= releasedAtRef.current) {
+      if (engine && engine.state.status === 'playing' && boss && releasedAtRef.current > 0 && now >= releasedAtRef.current) {
         boss.speed = Math.max(boss.speed, PURSUIT_SPEED);
         const player = engine.state.player;
         const bossCenterX = boss.x + boss.width / 2;
@@ -192,7 +191,6 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
         const angle = Math.atan2(dy, dx);
 
         if (distance > 112 && boss.state !== 'attack') boss.state = 'chase';
-        if (boss.nextAttackTime > now + ATTACK_READY_WINDOW_MS) boss.nextAttackTime = now + ATTACK_READY_WINDOW_MS;
         startAttack(engine, boss, now, distance, angle, playerCenterX, playerCenterY);
 
         const pending = pendingRef.current;

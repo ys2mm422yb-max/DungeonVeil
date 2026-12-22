@@ -217,6 +217,8 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
 
     engine.continueGame(raidSave(engine, saveData));
     prepareArena(engine.state, profile);
+    const externalBoss = engine.state.enemies.find(enemy => enemy.enemyType === 'boss');
+    if (externalBoss) engine.setExternallyControlledBossAttackId(externalBoss.id);
     updateEquipmentRuntimeBalance(engine, equipmentRuntime);
     engine.state.player.hp = engine.state.player.maxHp;
     engine.state.status = 'paused';
