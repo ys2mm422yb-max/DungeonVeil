@@ -8,6 +8,9 @@ on:
     paths:
       - '.github/workflows/product-autopilot-qa.yml'
       - '.github/scripts/product-reuse/**'
+      - '.github/scripts/product-fgr-raw-death-source.mjs'
+      - '.github/scripts/product-fgr-raw-orchestration.py'
+      - '.github/scripts/product-chapter-first/run-chapter-first.sh'
       - '.github/scripts/fgr-reuse/fingerprint-tree.mjs'
       - '.github/scripts/fgr-reuse/capture-runner.mjs'
       - 'artifacts/dungeon-rpg/**'
@@ -19,6 +22,9 @@ on:
     paths:
       - '.github/workflows/product-autopilot-qa.yml'
       - '.github/scripts/product-reuse/**'
+      - '.github/scripts/product-fgr-raw-death-source.mjs'
+      - '.github/scripts/product-fgr-raw-orchestration.py'
+      - '.github/scripts/product-chapter-first/run-chapter-first.sh'
       - '.github/scripts/fgr-reuse/fingerprint-tree.mjs'
       - '.github/scripts/fgr-reuse/capture-runner.mjs'
       - 'artifacts/dungeon-rpg/**'
@@ -107,6 +113,8 @@ jobs:
         run: node artifacts/dungeon-rpg/tests/solo-equipment-mode-isolation-runtime.mjs
       - name: Verify TypeScript
         run: pnpm run typecheck
+      - name: Audit KayKit assets before building production output
+        run: pnpm --filter @workspace/dungeon-rpg audit:assets
       - name: Build GitHub Pages output once
         run: |
           BASE_PATH=/DungeonVeil/ pnpm --dir artifacts/dungeon-rpg run build
@@ -129,7 +137,6 @@ jobs:
           path: artifacts/dungeon-rpg/dist/public
       - name: Audit product contracts
         run: |
-          pnpm --filter @workspace/dungeon-rpg audit:assets
           pnpm --filter @workspace/dungeon-rpg audit:social
           pnpm --filter @workspace/dungeon-rpg audit:coop-realtime
           pnpm --filter @workspace/dungeon-rpg audit:economy
@@ -183,6 +190,14 @@ jobs:
       PRODUCT_SOURCE_BUNDLE_SHA256: ${{ needs.product-contracts.outputs.product_ready_bundle_sha }}
       PRODUCT_SOURCE_CANDIDATE_SHA256: ${{ needs.product-contracts.outputs.product_ready_candidate_sha }}
     steps:
+      - name: Record optional raw Product source clock
+        id: product-raw-clock
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == 'fix/mobile-telegraphs-room-21-50-balance' && github.run_attempt == 1 && matrix.project == 'android-tablet-chromium'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          timeout --signal=TERM --kill-after=1s 2s python3 -c 'import json,os,sys,time; json.dump({"schema":1,"runnerStartNs":time.monotonic_ns(),"wallNs":time.time_ns(),"bootId":open("/proc/sys/kernel/random/boot_id").read().strip(),"runId":os.environ["GITHUB_RUN_ID"],"attempt":os.environ["GITHUB_RUN_ATTEMPT"],"checkout":os.environ["GITHUB_SHA"]},open(sys.argv[1],"x"),sort_keys=True,separators=(",",":"))' "$RUNNER_TEMP/product-raw-clock.json"
       - name: Record optional Product Ready lane monotonic start
         id: product-ready-clock
         if: github.event_name == 'pull_request' && github.event.pull_request.draft == false && github.run_attempt == 1
@@ -302,6 +317,7 @@ jobs:
         if: ${{ !(steps.product-ready-commit.outcome == 'success' && steps.product-ready-commit.outputs.reuse == 'accepted' && steps.product-ready-commit.outputs.assurance_artifact_id != '' && steps.product-ready-commit.outputs.assurance_artifact_sha256 != '' && steps.product-ready-commit.outputs.assurance_receipt_sha256 != '') }}
         continue-on-error: true
         env:
+          PRODUCT_RAW_SOURCE_CLOCK: ${{ steps.product-raw-clock.outcome }}
           PRODUCT_REUSE_PREPARED: ${{ steps.product-reuse-inputs.outcome }}
           PRODUCT_BUILD_DIGEST: ${{ needs.product-contracts.outputs.product_reuse_build_digest }}
           PRODUCT_INDEX_DIGEST: ${{ needs.product-contracts.outputs.product_reuse_index_digest }}
@@ -387,11 +403,20 @@ jobs:
           retention-days: 7
           path: ${{ runner.temp }}/product-partition-proof-${{ matrix.project }}/*.json
       - name: Prove every selected Product spec executed
+        id: product-executed-specs
         if: steps.product-tests.outcome == 'success'
         run: >-
           node .github/scripts/select-product-autopilot-specs.mjs
           --resolved-selection "$SELECTED_PRODUCT_SPECS"
           --assert-report artifacts/dungeon-rpg/test-results/full-game-results.json
+      - name: Capture optional original raw Product terminal source
+        id: product-fgr-raw-death
+        if: success() && steps.product-raw-clock.outcome == 'success' && steps.product-tests.outcome == 'success' && steps.product-reuse-partition.outcome == 'success' && steps.product-reuse-partition.outputs.artifact-id != '' && steps.product-reuse-partition.outputs.artifact-digest != '' && steps.product-executed-specs.outcome == 'success' && matrix.project == 'android-tablet-chromium'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/product-fgr-raw-orchestration.py stage "$RUNNER_TEMP/product-raw-clock.json" "$RUNNER_TEMP/product-raw-calibration.json"
       - name: Prove post-rearm runtime monitor fails closed
         id: product-reuse-negative-test
         if: steps.product-tests.outcome == 'success' && (matrix.project == 'iphone-webkit' || matrix.project == 'android-chromium')
@@ -845,8 +870,12 @@ jobs:
             return 0
           }
           export -f compact_png
-          find artifacts/dungeon-rpg/test-results -type f -name '*.png' -print0 | \
-            xargs -0 -r -n 1 -P "$workers" bash -u -o pipefail -c 'compact_png "$1"' _
+          root=artifacts/dungeon-rpg/test-results
+          find "$root" -type f -name '*.png' -print0 | \
+            python3 artifacts/dungeon-rpg/scripts/compact-product-evidence-png.py "$root" \
+              --initial-pass-workers "$workers" \
+              --project-budget-script artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs \
+              --budget-bytes "$((99 * 1024 * 1024))"
       - name: Upload compact product result manifest
         id: product-reuse-report
         if: always() && !(steps.product-ready-commit.outcome == 'success' && steps.product-ready-commit.outputs.reuse == 'accepted' && steps.product-ready-commit.outputs.assurance_artifact_id != '' && steps.product-ready-commit.outputs.assurance_artifact_sha256 != '' && steps.product-ready-commit.outputs.assurance_receipt_sha256 != '')
@@ -1021,6 +1050,7 @@ jobs:
 
 
       - name: Prove required Product terminal coverage
+        id: product-terminal
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1031,3 +1061,21 @@ jobs:
           ASSURANCE_ARTIFACT_SHA256: ${{ steps.product-ready-commit.outputs.assurance_artifact_sha256 }}
           ASSURANCE_RECEIPT_SHA256: ${{ steps.product-ready-commit.outputs.assurance_receipt_sha256 }}
         run: python3 .github/scripts/product-reuse/terminal.py
+      - name: Check optional raw Product upload time after required terminal coverage
+        id: product-fgr-raw-upload-budget
+        if: success() && steps.product-terminal.outcome == 'success' && steps.product-fgr-raw-death.outcome == 'success' && steps.product-fgr-raw-death.outputs.source_root != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          RAW_PRODUCT_SOURCE_ROOT: ${{ steps.product-fgr-raw-death.outputs.source_root }}
+        run: python3 .github/scripts/product-fgr-raw-orchestration.py upload "$RUNNER_TEMP/product-raw-clock.json" "$RUNNER_TEMP/product-raw-calibration.json"
+      - name: Upload optional original raw Product terminal source
+        if: success() && steps.product-terminal.outcome == 'success' && steps.product-fgr-raw-death.outcome == 'success' && steps.product-fgr-raw-upload-budget.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: product-fgr-raw-death-source-${{ github.run_id }}-attempt-${{ github.run_attempt }}-${{ matrix.project }}
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ steps.product-fgr-raw-death.outputs.source_root }}

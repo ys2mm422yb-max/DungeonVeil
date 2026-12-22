@@ -10,6 +10,7 @@ import zlib
 import json
 import subprocess
 import time
+import sys
 
 PNG = b'\x89PNG\r\n\x1a\n'
 MAX_FILE = 16 * 1024**2
@@ -83,6 +84,64 @@ def projected_budget(root, script, timeout_seconds=3.0):
             or value['totalBytes'] != value['mediaBytes'] + value['manifestBytes']):
         raise ValueError('Uncertain budget projection values')
     return value['totalBytes']
+
+def initial_pass(root, files, run_group, budget_check, budget_limit,
+                 budget_seconds=3.0, group_size=16):
+    """Run unchanged lossless workers; project only at quiescent boundaries."""
+    if group_size <= 0 or budget_limit <= 0 or budget_seconds <= 0:
+        raise ValueError('Invalid initial-pass bounds')
+    remaining = budget_seconds
+    active = True
+
+    def fits():
+        nonlocal remaining, active
+        started = time.monotonic()
+        try:
+            if remaining <= 0:
+                raise TimeoutError('Aggregate initial projection budget exhausted')
+            total = budget_check(root, remaining)
+            if time.monotonic() - started > remaining:
+                raise TimeoutError('Aggregate initial projection budget exhausted')
+            if type(total) is not int or total <= 0:
+                raise ValueError('Uncertain estimate')
+            if total <= budget_limit:
+                print(f'Exact initial curated evidence budget fits: {total} <= {budget_limit}; leaving remaining PNGs unchanged', flush=True)
+                return True
+        except Exception as exc:
+            print(f'Initial budget projection unavailable; retaining legacy full PNG pass ({type(exc).__name__})', flush=True)
+            active = False
+        finally:
+            remaining -= time.monotonic() - started
+        return False
+
+    offset = 0
+    while offset < len(files):
+        if active and fits():
+            return
+        # The complete old worker command finishes synchronously before any
+        # later projection. On uncertainty, run it once for all remaining PNGs.
+        end = min(offset + group_size, len(files)) if active and remaining > 0 else len(files)
+        run_group(files[offset:end])
+        offset = end
+
+
+def initial_worker_pass(root, workers, budget_script, budget_limit):
+    raw = sys.stdin.buffer.read()
+    if raw and not raw.endswith(b'\0'):
+        raise ValueError('Incomplete initial PNG list')
+    files = raw[:-1].split(b'\0') if raw else []
+    if any(not f for f in files):
+        raise ValueError('Invalid initial PNG list')
+
+    def group(items):
+        subprocess.run(['xargs', '-0', '-r', '-n', '1', '-P', str(workers),
+                        'bash', '-u', '-o', 'pipefail', '-c', 'compact_png "$1"', '_'],
+                       input=b'\0'.join(items) + b'\0', check=True)
+
+    initial_pass(root, files, group,
+                 lambda folder, remaining: projected_budget(folder, budget_script, remaining),
+                 budget_limit)
+
 
 def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0):
     if (budget_check is None) != (budget_limit is None):
@@ -190,9 +249,16 @@ if __name__ == '__main__':
     parser.add_argument('savings', type=int, nargs='?')
     parser.add_argument('--project-budget-script', type=Path)
     parser.add_argument('--budget-bytes', type=int)
+    parser.add_argument('--initial-pass-workers', type=int, choices=(1, 2))
     args = parser.parse_args()
     if args.self_test:
         self_test()
+    elif args.initial_pass_workers is not None:
+        if (args.folder is None or args.savings is not None or args.project_budget_script is None
+                or args.budget_bytes is None or args.budget_bytes <= 0):
+            parser.error('initial pass requires a folder, projection script and positive budget')
+        initial_worker_pass(args.folder.resolve(strict=True), args.initial_pass_workers,
+                            args.project_budget_script, args.budget_bytes)
     elif args.folder is not None and args.savings is not None and args.savings > 0:
         if (args.project_budget_script is None) != (args.budget_bytes is None):
             parser.error('specify both projection arguments')

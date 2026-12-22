@@ -12,7 +12,7 @@ on:
     # Ordinary feature branches are validated on their canonical PR merge tree.
     # Preserve the fixed target, dedicated certification and this policy's own
     # critical validation lineage (remove the exception only after acceptance).
-    branches: [test/full-game-regression-pass, fix/mobile-telegraphs-room-21-50-balance, fix/ci-exact-ready-evidence-reuse]
+    branches: [test/full-game-regression-pass, fix/mobile-telegraphs-room-21-50-balance, fix/ci-lean-proof-speed-v2]
     paths:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
@@ -183,7 +183,12 @@ jobs:
                  and .adaptive_plan.status == "valid"
                  and ((.binding_history.status == "clear") or
                    (.binding_history.status == "binding" and .requested_mode == "full"
-                    and .adaptive_plan.risk == "critical" and (.reasons | index("explicit_full") != null)))
+                    and (.adaptive_plan.risk | IN("low", "medium", "high", "critical"))
+                    and (.reasons | type == "array" and index("explicit_full") != null
+                         and index("binding_history_binding_full") != null)
+                    and (.binding_history.conclusions | type == "array"
+                         and all(.[]; IN("success", "action_required", "cancelled", "failure", "stale", "timed_out"))
+                         and any(.[]; IN("action_required", "cancelled", "failure", "stale", "timed_out")))))
                ' "$receipt" >/dev/null &&
                merge_json="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" 2>/dev/null)" &&
                jq -e --arg merge "$GITHUB_SHA" --arg base "$PR_BASE_SHA" --arg head "$PR_HEAD_SHA" '

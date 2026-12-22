@@ -48,7 +48,23 @@ if [[ -f "$stage/chapter-files/.last-run.json" ]]; then
 fi
 checkpoint_product tablet-complement-before
 b=0
+# Record only effective launch inputs for the optional raw-source producer.
+# Builtin-only, exclusive tiny files; inability to record never changes Playwright's exit.
+if [[ "${PRODUCT_RAW_SOURCE_CLOCK:-}" == success ]]; then
+  (umask 077; set -C
+    printf '%s\0' 'product-raw-exec-v1' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_EVENT_NAME" "$BROWSER_PROJECT" \
+      "${DV_OFFLINE_FIXTURE+x}" "${DV_OFFLINE_FIXTURE-}" \
+      "${DUNGEON_VEIL_RUNTIME_MONITOR_NEGATIVE_PROBE+x}" "${DUNGEON_VEIL_RUNTIME_MONITOR_NEGATIVE_PROBE-}" \
+      "${CI-}" "${BASE_PATH-}" "${DUNGEON_VEIL_URL-}" "${PLAYWRIGHT_VERSION-}" "$SELECTED_PRODUCT_SPECS" \
+      "$proof/02-rest.json" "${runner[@]}" "${rest[@]}" "${base[@]}" > "$proof/raw-source-execution.nul"
+  ) || :
+fi
 PLAYWRIGHT_JSON_OUTPUT_FILE="$proof/02-rest.json" "${runner[@]}" "${rest[@]}" "${base[@]}" || b=$?
+if (( b == 0 )) && [[ "${PRODUCT_RAW_SOURCE_CLOCK:-}" == success ]]; then
+  (umask 077; set -C
+    printf '%s\0' 'product-raw-exit-v1' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$BROWSER_PROJECT" "$b" > "$proof/raw-source-exit.nul"
+  ) || :
+fi
 checkpoint_product tablet-complement-after
 mkdir -p test-results
 if [[ -f test-results/.last-run.json ]]; then
