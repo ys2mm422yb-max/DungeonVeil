@@ -36,9 +36,43 @@ const fingerprint=b=>createHash('sha256').update(b).digest('hex');
 const digest = /^[a-f0-9]{64}$/;
 function read(p){return JSON.parse(fs.readFileSync(p,'utf8'))}
 function git(...args){return execFileSync('git',args,{encoding:'utf8'}).trim()}
+function fixedTargetPushAuthority(event,e=process.env,identity=null){
+ const fixedRef='refs/heads/'+baseRef;
+ assert(tablet&&e.GITHUB_ACTIONS==='true'&&e.GITHUB_EVENT_NAME==='push'&&e.GITHUB_REPOSITORY===repo);
+ assert(e.GITHUB_REF===fixedRef&&event?.ref===fixedRef&&event.repository?.full_name===repo);
+ assert(e.GITHUB_SERVER_URL==='https://github.com'&&e.GITHUB_WORKFLOW_REF===repo+'/.github/workflows/full-game-regression.yml@'+fixedRef&&e.GITHUB_WORKFLOW_SHA===e.GITHUB_SHA);
+ assert(['fgr-plan','tablet-fgr-pilot-shards','tablet-fgr-pilot-join'].includes(e.GITHUB_JOB));
+ assert(event.forced===false&&event.deleted===false&&event.created===false&&!Object.hasOwn(event,'pull_request'));
+ const hex=/^[a-f0-9]{40}$/;
+ assert(hex.test(e.GITHUB_SHA)&&hex.test(event.before)&&event.after===e.GITHUB_SHA&&event.head_commit?.id===e.GITHUB_SHA);
+ const positive=v=>typeof v==='string'&&/^[1-9][0-9]*$/.test(v)&&Number.isSafeInteger(Number(v));
+ assert(positive(e.GITHUB_RUN_ID)&&positive(e.GITHUB_RUN_ATTEMPT));
+ const checkout=identity?.checkout??git('rev-parse','HEAD');
+ const parents=identity?.parents??git('cat-file','-p','HEAD').split('\n\n',1)[0].split('\n').filter(l=>l.startsWith('parent ')).map(l=>l.slice(7));
+ const tree=identity?.tree??git('rev-parse','HEAD^{tree}');
+ const subject=identity?.subject??git('show','-s','--format=%s','HEAD');
+ assert(checkout===e.GITHUB_SHA&&hex.test(tree)&&parents.length===2&&parents.every(x=>hex.test(x))&&parents[0]===event.before&&parents[0]!==parents[1]&&typeof subject==='string'&&subject.length>0);
+ return {event:'push',checkout,parents,tree,subject,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT};
+}
+function authorizeTargetPush(receipt,e=process.env,event=read(e.GITHUB_EVENT_PATH),identity=null){
+ const a=fixedTargetPushAuthority(event,e,identity);
+ assert.deepEqual(receipt,{schema_version:1,event_name:'push',base_sha:null,head_sha:a.checkout,draft:null,requested_mode:null,resolved_mode:'full',reasons:['non_pull_request_full'],adaptive_plan:{status:'not_applicable',risk:null,domains:null},binding_history:{status:'not_applicable',conclusions:[]},changed_file_count:0,changed_files_sha256:fingerprint(Buffer.from('\n')),changed_files:[]});
+ return a;
+}
+function bindTargetPushReceipt(raw,e=process.env,event=read(e.GITHUB_EVENT_PATH),identity=null){
+ assert(Buffer.isBuffer(raw));
+ return {...authorizeTargetPush(JSON.parse(raw.toString('utf8')),e,event,identity),selectorSha256:fingerprint(raw)};
+}
 function authority(build){
  const e=process.env;
- const pr=read(e.GITHUB_EVENT_PATH).pull_request;
+ const event=read(e.GITHUB_EVENT_PATH);
+ if(e.GITHUB_EVENT_NAME==='push'){
+  assert(digest.test(build)&&digest.test(e.FGR_PUSH_SELECTOR_SHA));
+  const bound=bindTargetPushReceipt(fs.readFileSync(e.FGR_PUSH_SELECTION),e,event);
+  assert.equal(bound.selectorSha256,e.FGR_PUSH_SELECTOR_SHA);
+  return {...bound,build};
+ }
+ const pr=event.pull_request;
  const checkout=git('rev-parse','HEAD');
  const parents=git('show','-s','--format=%P','HEAD').split(' ');
  assert(e.GITHUB_EVENT_NAME==='pull_request' && e.GITHUB_REPOSITORY===repo && pr);
@@ -81,9 +115,16 @@ function proof(j,a){
  for(const c of (tablet?[j.config,...j.config.projects]:[j.config])) {
  const m=c.metadata;
  assert.equal(m.ci.commitHash,a.checkout); assert.equal(m.gitCommit.hash,a.checkout);
- assert.equal(m.ci.prBaseHash,a.parents[0]);
- assert.equal(m.gitCommit.subject,`Merge ${a.parents[1]} into ${a.parents[0]}`);
- assert.equal(m.ci.prHref,`https://github.com/${repo}/pull/${a.number}`);
+ if(a.event==='push'){
+  assert(tablet);
+  assert.equal(m.ci.prBaseHash,undefined);assert.equal(m.ci.prHref,undefined);
+  assert.equal(m.ci.commitHref,`https://github.com/${repo}/commit/${a.checkout}`);
+  assert.equal(m.gitCommit.subject,a.subject);assert.equal(m.gitCommit.branch,baseRef);
+ }else{
+  assert.equal(m.ci.prBaseHash,a.parents[0]);
+  assert.equal(m.gitCommit.subject,`Merge ${a.parents[1]} into ${a.parents[0]}`);
+  assert.equal(m.ci.prHref,`https://github.com/${repo}/pull/${a.number}`);
+ }
  assert.equal(m.ci.buildHref,`https://github.com/${repo}/actions/runs/${a.run}`);
  }
 }
@@ -168,10 +209,11 @@ function chapterManifest(dir){
 }
 function createTabletProof(g,reportPath){const dir=path.dirname(reportPath);const lastRunSha256=lastRunProof(dir);if(g==='A')return {lastRunSha256};const raw=chapterManifest(dir);fs.writeFileSync(path.join(dir,'chapter-media-manifest.json'),raw,{flag:'wx'});return {lastRunSha256,chapterMediaManifestSha256:fingerprint(raw)};}
 function verifyTabletProof(g,reportPath,receipt){const dir=path.dirname(reportPath);assert.equal(receipt.lastRunSha256,lastRunProof(dir));delete receipt.lastRunSha256;if(g==='B'){const raw=fs.readFileSync(path.join(dir,'chapter-media-manifest.json'));assert.equal(receipt.chapterMediaManifestSha256,fingerprint(raw));assert.deepEqual(raw,chapterManifest(dir));delete receipt.chapterMediaManifestSha256;}else assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}
-export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng};
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,proof};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
- if(mode==='args') {
+ if(mode==='authorize-target-push'){assert.equal(args.length,1);authorizeTargetPush(read(args[0]));}
+ else if(mode==='args') {
   const [g]=args;assert(['A','B','ALL'].includes(g));
   for(const x of [...configuration,...(g==='ALL'?[]:[...(g==='A'?A:B)].map(s=>`tests/${s.replaceAll('-','[-]')}[.]spec[.]mjs$`))])console.log(x);
  }else if(mode==='receipt'){

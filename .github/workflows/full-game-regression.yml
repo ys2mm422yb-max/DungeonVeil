@@ -17,6 +17,9 @@ on:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
       - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/fgr-tablet-cohorts.mjs'
+      - '.github/scripts/fgr-terminal-proof.mjs'
+      - '.github/scripts/fgr-target-push-authority.test.mjs'
       - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
@@ -31,6 +34,9 @@ on:
       - '.github/workflows/full-game-regression.yml'
       - '.github/scripts/select-full-game-regression-mode.mjs'
       - '.github/scripts/fgr-chapter-first/**'
+      - '.github/scripts/fgr-tablet-cohorts.mjs'
+      - '.github/scripts/fgr-terminal-proof.mjs'
+      - '.github/scripts/fgr-target-push-authority.test.mjs'
       - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
@@ -64,6 +70,7 @@ jobs:
       ipad-pilot: ${{ steps.select.outputs.ipad-pilot }}
       phone-pilot: ${{ steps.select.outputs.phone-pilot }}
       reuse-source-run: ${{ steps.select.outputs.reuse-source-run }}
+      push-selector-sha: ${{ steps.select.outputs.push-selector-sha }}
     steps:
       - name: Check out exact requested head
         uses: actions/checkout@v4
@@ -153,6 +160,7 @@ jobs:
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           pilot=false
           ready_pilots=false
+          push_selector_sha=""
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request ]] &&
              jq -e --arg repo "$GITHUB_REPOSITORY" '
                .pull_request as $pr
@@ -200,6 +208,15 @@ jobs:
             else
               echo 'Binding history retained: run full tablet A/B cohorts; iPad and phone remain stock.'
             fi
+          fi
+          # Only fixed-target, actual two-parent merge pushes may use the tablet topology.
+          # An unknown/malformed push retains the existing untouched stock full route.
+          if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == push ]] &&
+             node .github/scripts/fgr-tablet-cohorts.mjs authorize-target-push "$receipt" >/dev/null 2>&1; then
+            pilot=true
+            push_selector_sha="$(sha256sum "$receipt" | cut -d' ' -f1)"
+            [[ "$push_selector_sha" =~ ^[0-9a-f]{64}$ ]]
+            echo 'Exact fixed-target push: full tablet A/B cohorts; iPad and phone remain stock.'
           fi
           ipad_pilot="$ready_pilots"
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
@@ -265,6 +282,7 @@ jobs:
             # Keep original pilot eligibility until static verification/upload
             # completes; a metadata candidate alone does not change routing.
           fi
+          echo "push-selector-sha=$push_selector_sha" >> "$GITHUB_OUTPUT"
           echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           echo "ipad-pilot=$ipad_pilot" >> "$GITHUB_OUTPUT"
           echo "phone-pilot=$phone_pilot" >> "$GITHUB_OUTPUT"
@@ -314,6 +332,7 @@ jobs:
           node artifacts/dungeon-rpg/scripts/validate-full-game-regression-scope.mjs
           node artifacts/dungeon-rpg/scripts/prepare-player-death-success-evidence.mjs --self-test
           node .github/scripts/fgr-reuse/self-test.mjs
+          node --test .github/scripts/fgr-target-push-authority.test.mjs
       - name: Audit every asset
         run: pnpm --filter @workspace/dungeon-rpg audit:assets
       - name: Audit all social and menu systems
@@ -916,6 +935,7 @@ jobs:
     env:
       COHORT: ${{ matrix.cohort }}
       EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
+      FGR_PUSH_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.push-selector-sha }}
       BROWSER_PROJECT: android-tablet-chromium
     steps:
       - uses: actions/checkout@v4
@@ -944,12 +964,19 @@ jobs:
         with:
           name: ${{ format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) }}
           path: artifacts/dungeon-rpg/dist/public
+      - name: Download exact target-push selector receipt
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: full-game-regression-selection-${{ github.sha }}
+          path: ${{ runner.temp }}/fgr-push-selection
       - name: Exact shared build, stock discovery and untouched Playwright cohort
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         shell: bash
         run: |
           set -euo pipefail
+          export FGR_PUSH_SELECTION="$RUNNER_TEMP/fgr-push-selection/full-game-regression-selection-receipt.json"
           stage="$RUNNER_TEMP/fgr-tablet-pilot"
           mkdir -p "$stage"
           exec > >(tee "$RUNNER_TEMP/fgr-tablet-step.log") 2>&1
@@ -1044,9 +1071,10 @@ jobs:
       contents: read
     env:
       EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
+      FGR_PUSH_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.push-selector-sha }}
       SHARD_RESULT: ${{ needs.tablet-fgr-pilot-shards.result }}
       BUILD_RESULT: ${{ needs.static-regression.result }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Require both current-attempt cohorts (use Re-run all jobs if failed)
         run: test "$BUILD_RESULT" = success && test "$SHARD_RESULT" = success
@@ -1065,10 +1093,17 @@ jobs:
         with:
           name: fgr-tablet-pilot-B-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fgr-b
+      - name: Download exact target-push selector receipt
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v4
+        with:
+          name: full-game-regression-selection-${{ github.sha }}
+          path: ${{ runner.temp }}/fgr-push-selection
       - name: Verify both reports and original proof; publish a single canonical result
         shell: bash
         run: |
           set -euo pipefail
+          export FGR_PUSH_SELECTION="$RUNNER_TEMP/fgr-push-selection/full-game-regression-selection-receipt.json"
           a="$RUNNER_TEMP/fgr-a"
           b="$RUNNER_TEMP/fgr-b"
           app=artifacts/dungeon-rpg
@@ -1112,7 +1147,7 @@ jobs:
             ${{ runner.temp }}/fgr-b/last-run.json
       - uses: actions/upload-artifact@v4
         with:
-          name: player-death-success-video-${{ github.event.pull_request.head.sha }}-android-tablet-chromium
+          name: player-death-success-video-${{ github.event.pull_request.head.sha || github.sha }}-android-tablet-chromium
           path: ${{ runner.temp }}/fgr-b/player-death-success-evidence-android-tablet-chromium/video
           if-no-files-found: error
           retention-days: 14
@@ -1120,7 +1155,7 @@ jobs:
           overwrite: true
       - uses: actions/upload-artifact@v4
         with:
-          name: player-death-success-proof-${{ github.event.pull_request.head.sha }}-android-tablet-chromium
+          name: player-death-success-proof-${{ github.event.pull_request.head.sha || github.sha }}-android-tablet-chromium
           path: ${{ runner.temp }}/fgr-b/player-death-success-evidence-android-tablet-chromium/evidence
           if-no-files-found: error
           retention-days: 14
