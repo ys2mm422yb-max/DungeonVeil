@@ -116,7 +116,11 @@ test('browser discovers its exact server-owned attempt through an actor-bound RP
 test('authenticated Edge calls retain refresh and exact binding validation', () => {
   assert.match(supabaseOnline, /authenticatedSupabaseFunction/);
   assert.match(supabaseOnline, /performFunctionRequest[\s\S]*authorization: `Bearer \$\{session\.access_token\}`/);
-  assert.match(supabaseOnline, /functionRequest[\s\S]*shouldRefreshJwt/);
+  const guarded = supabaseOnline.match(/async function guardedRequest<T>\([\s\S]*?\n}\n/)?.[0] ?? '';
+  assert.match(guarded, /const attempt = async \(\) => \{\s*assertOnlineRequestContext\(context\);\s*const result = await perform\(path, init, stateOf\(context\)\.session\);\s*assertOnlineRequestContext\(context\);\s*return result;\s*\};/);
+  assert.match(guarded, /if \(shouldRefreshJwt\(result\.response\.status, message\)\) \{\s*const refreshed = await refreshSession\(context\);/);
+  assert.match(supabaseOnline, /async function functionRequest<T>\([^\n]*context = captureOnlineRequestContext\(\)\)[^\n]*\{\n\s*return guardedRequest<T>\(performFunctionRequest, [^\n]*, path, init, context\);\n}/);
+  assert.match(supabaseOnline, /export async function authenticatedSupabaseFunction<T>\([^\n]*\{\n\s*return functionRequest<T>\(path, init\);\n}/);
   assert.match(supabaseOnline, /performRestRequest[\s\S]*callerHeaders[\s\S]*authorization: `Bearer \$\{session\.access_token\}`/);
   assert.match(supabaseOnline, /headers: \{[\s\S]*callerHeaders[\s\S]*authorization: `Bearer \$\{session\.access_token\}`/);
   assert.match(browserClient, /action: 'state', lobbyId, runAttempt: binding\.runAttempt/);

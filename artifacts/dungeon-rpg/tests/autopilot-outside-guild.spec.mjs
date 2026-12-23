@@ -64,6 +64,11 @@ async function seedSignedInOutsideGuild(page) {
 
   await page.route(`${SUPABASE_REST}**`, async route => {
     const method = route.request().method();
+    // Read-only RPC uses POST, but a player with no lobby returns an empty row array.
+    if (method === 'POST' && route.request().url() === `${SUPABASE_REST}rpc/get_my_coop_lobby`) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      return;
+    }
     await route.fulfill({
       status: method === 'GET' ? 200 : 204,
       contentType: 'application/json',
@@ -119,11 +124,24 @@ test('signed-in player outside a guild sees creation, mailbox and duo controls',
   await pointer(page.getByRole('button', { name: /SCHLIESSEN|CLOSE/i }).last());
 
   await pointer(page.getByRole('button', { name: /Spielen|Play/i }).first());
+  const emptyLobbyResponse = page.waitForResponse(response =>
+    response.request().method() === 'POST'
+    && response.url() === `${SUPABASE_REST}rpc/get_my_coop_lobby`);
   await pointer(page.getByRole('button', { name: /Duo-Run|Duo Run/i }));
+  const lobbyResponse = await emptyLobbyResponse;
+  expect(lobbyResponse.status()).toBe(200);
+  expect(await lobbyResponse.json()).toEqual([]);
   await expect(page.getByTestId('coop-lobby-panel')).toBeVisible();
   await expect(page.getByTestId('coop-create-lobby')).toBeVisible();
+  await expect(page.getByTestId('coop-create-lobby')).toBeEnabled();
   await expect(page.getByTestId('coop-invite-code-input')).toBeVisible();
   await expect(page.getByTestId('coop-join-lobby')).toBeDisabled();
+  // Allow the completed read to be reflected across actual browser frames.
+  await page.evaluate(async () => {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await expect(page.getByTestId('coop-lobby-panel').getByRole('alert')).toHaveCount(0);
   await capture(page, 'signed-in-outside-guild-duo', testInfo.project.name);
 
   expect(issues, issues.join('\n')).toEqual([]);
