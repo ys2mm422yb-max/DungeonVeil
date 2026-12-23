@@ -1,4 +1,4 @@
-import { authenticatedSupabaseRest, currentOnlineSession } from './supabaseOnline';
+import { authenticatedSupabaseRest, currentOnlineSession, captureOnlineRequestContext, assertOnlineRequestContext } from './supabaseOnline';
 import type { CoopLobbyStatus, CoopRole } from './coopRunMode';
 
 export const COOP_LOBBY_EVENT = 'dungeon-veil-coop-lobby-changed';
@@ -50,12 +50,12 @@ function requireOnline(): void {
   if (!currentOnlineSession()) throw new Error('Für den Duo-Run musst du angemeldet sein.');
 }
 
-async function rpcRows<T>(name: string, body: Record<string, unknown> = {}): Promise<T[]> {
+async function rpcRows<T>(name: string, body: Record<string, unknown> = {}, context = captureOnlineRequestContext()): Promise<T[]> {
   requireOnline();
   return authenticatedSupabaseRest<T[]>(`rpc/${name}`, {
     method: 'POST',
     body: JSON.stringify(body),
-  });
+  }, context);
 }
 
 function firstRow<T>(rows: T[], fallback: string): T {
@@ -103,7 +103,9 @@ export async function getMyCoopLobby(): Promise<CoopLobbySnapshot | null> {
 }
 
 export async function createCoopLobby(): Promise<CoopLobbySnapshot> {
-  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('create_coop_lobby'), 'Duo-Lobby konnte nicht erstellt werden.');
+  const context = captureOnlineRequestContext();
+  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('create_coop_lobby', {}, context), 'Duo-Lobby konnte nicht erstellt werden.');
+  assertOnlineRequestContext(context);
   emitLobbyChanged();
   return lobby;
 }
@@ -111,27 +113,37 @@ export async function createCoopLobby(): Promise<CoopLobbySnapshot> {
 export async function joinCoopLobby(code: string): Promise<CoopLobbySnapshot> {
   const normalized = normalizeCoopInviteCode(code);
   if (normalized.length !== 6) throw new Error('Der Gruppencode muss sechs Zeichen haben.');
-  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('join_coop_lobby', { p_invite_code: normalized }), 'Duo-Lobby konnte nicht betreten werden.');
+  const context = captureOnlineRequestContext();
+  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('join_coop_lobby', { p_invite_code: normalized }, context), 'Duo-Lobby konnte nicht betreten werden.');
+  assertOnlineRequestContext(context);
   clearPendingCoopInviteCode();
+  assertOnlineRequestContext(context);
   emitLobbyChanged();
   return lobby;
 }
 
 export async function setCoopLobbyReady(ready: boolean): Promise<CoopLobbySnapshot> {
-  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('set_coop_lobby_ready', { p_ready: ready }), 'Bereitschaft konnte nicht gespeichert werden.');
+  const context = captureOnlineRequestContext();
+  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('set_coop_lobby_ready', { p_ready: ready }, context), 'Bereitschaft konnte nicht gespeichert werden.');
+  assertOnlineRequestContext(context);
   emitLobbyChanged();
   return lobby;
 }
 
 export async function startCoopLobby(): Promise<CoopLobbySnapshot> {
-  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('start_coop_lobby'), 'Duo-Lauf konnte nicht gestartet werden.');
+  const context = captureOnlineRequestContext();
+  const lobby = firstRow(await rpcRows<CoopLobbySnapshot>('start_coop_lobby', {}, context), 'Duo-Lauf konnte nicht gestartet werden.');
+  assertOnlineRequestContext(context);
   emitLobbyChanged();
   return lobby;
 }
 
 export async function leaveCoopLobby(): Promise<boolean> {
-  const result = await authenticatedSupabaseRest<boolean>('rpc/leave_coop_lobby', { method: 'POST', body: '{}' });
+  const context = captureOnlineRequestContext();
+  const result = await authenticatedSupabaseRest<boolean>('rpc/leave_coop_lobby', { method: 'POST', body: '{}' }, context);
+  assertOnlineRequestContext(context);
   clearPendingCoopInviteCode();
+  assertOnlineRequestContext(context);
   emitLobbyChanged();
   return result;
 }
