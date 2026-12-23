@@ -164,6 +164,29 @@ for (const [label, source, jobName] of [
   }
 }
 
+const iphoneShard = jobSection(fullGameWorkflow, 'iphone-fgr-pilot-shards');
+const iphoneJoin = jobSection(fullGameWorkflow, 'iphone-fgr-pilot-join');
+requireMarkers(iphoneShard, 'iPhone cohort shard', [
+  "if: needs.static-regression.outputs.iphone-route == 'true'",
+  'cohort: [A, B]', 'BROWSER_PROJECT: iphone-webkit', 'runs-on: ubuntu-24.04',
+  'FGR_IPHONE_SELECTOR_SHA', 'Download exact current selector receipt',
+  'fgr-tablet-build-digest.mjs', 'fgr-cohort.args', 'last-run.json', '65m',
+]);
+requireMarkers(iphoneJoin, 'iPhone cohort join', [
+  'browser-regression (iphone-webkit, webkit)', 'iphone-fgr-pilot-shards.result',
+  "if: always() && !cancelled() && needs.static-regression.outputs.iphone-route == 'true'",
+  'fgr-iphone-pilot-A-attempt-', 'fgr-iphone-pilot-B-attempt-',
+  'FGR_IPHONE_SELECTOR_SHA', 'full-game-regression-results-iphone-webkit',
+]);
+requireMarkers(jobSection(fullGameWorkflow, 'browser-regression'), 'exclusive iPhone stock ownership', [
+  'stock iPhone inactive for pilot',
+  "(needs.static-regression.outputs.iphone-route != 'true' || matrix.project != 'iphone-webkit')",
+]);
+requireMarkers(jobSection(fullGameWorkflow, 'static-regression'), 'iPhone static reuse ownership and contracts', [
+  'IPHONE_PILOT=false', 'fgr-iphone-cohorts.test.mjs',
+]);
+if (/chapter-media|player-death-success-evidence/.test(iphoneShard+iphoneJoin)) failures.push('iPhone pilot must not invent tablet/Android terminal evidence scope');
+
 const planJob = jobSection(fullGameWorkflow, 'fgr-plan');
 const staticJob = jobSection(fullGameWorkflow, 'static-regression');
 for (const expensiveMarker of ['pnpm install', 'pnpm/action-setup', 'actions/setup-node', 'playwright install', ' run build']) {

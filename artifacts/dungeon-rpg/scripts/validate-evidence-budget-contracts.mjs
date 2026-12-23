@@ -97,6 +97,15 @@ assert(fullGameWorkflow.includes('player-death-success-video-${{ github.event.pu
 assert(fullGameWorkflow.includes('player-death-success-proof-${{ github.event.pull_request.head.sha }}-${{ matrix.project }}'), 'Player-death screenshot and trace must be a separate exact-head/project artifact.');
 assert(fullGameWorkflow.includes('if-no-files-found: error'), 'Focused successful player-death evidence must fail when files are missing.');
 assert(fullGameWorkflow.includes('retention-days: 14'), 'Focused successful player-death evidence must remain available for independent review.');
+const iphoneStart = fullGameWorkflow.indexOf('\n  iphone-fgr-pilot-shards:');
+const iphoneEnd = fullGameWorkflow.indexOf('\n  browser-focused:', iphoneStart);
+assert(iphoneStart >= 0 && iphoneEnd > iphoneStart, 'Full Game Regression must retain the bounded iPhone cohort scope.');
+const iphonePilot = fullGameWorkflow.slice(iphoneStart, iphoneEnd);
+assert(iphonePilot.includes('fgr-iphone-pilot-${{ matrix.cohort }}-attempt-${{ github.run_attempt }}'), 'iPhone cohort originals must be current-attempt scoped.');
+assert(iphonePilot.includes('full-game-regression-results-iphone-webkit'), 'iPhone canonical joined report must be retained.');
+assert(iphonePilot.includes('retention-days: 1') && iphonePilot.includes('retention-days: 3'), 'iPhone originals and canonical report must retain bounded stock-equivalent evidence.');
+assert(!iphonePilot.includes('chapter-media') && !iphonePilot.includes('player-death-success-evidence'), 'iPhone cohorts must not add unsupported tablet chapter/Android terminal media.');
+
 
 const productWorkflow = workflows.get('product-autopilot-qa.yml') ?? '';
 assert(productWorkflow.includes('assert-artifact-budget.mjs'), 'Product Autopilot QA must enforce artifact budgets before upload.');

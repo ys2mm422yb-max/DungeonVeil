@@ -30,7 +30,7 @@ export async function planReadyReuse({plan,event,runId,checkout,collect=collectR
 export function routeFullMatrix(originalPilots,routing,bundle){
  // Only an eligible candidate plus an actually deployed consumer permits stock
  // ownership. The stock job always runs either verified reuse or its full browser path.
- if(routing?.candidate===true&&JSON.stringify(routing.reusableProfiles)===JSON.stringify(portraits)&&JSON.stringify(bundle?.reusableProfiles)===JSON.stringify(portraits)&&bundle?.prepareOutcome==='success'&&bundle?.uploadOutcome==='success'&&Number.isSafeInteger(bundle.artifactId)&&bundle.artifactId>0&&/^[a-f0-9]{64}$/.test(bundle.manifestDigest??''))return {tablet:originalPilots.tablet,ipad:false,phone:false,stockReuseCandidate:true};
+ if(routing?.candidate===true&&JSON.stringify(routing.reusableProfiles)===JSON.stringify(portraits)&&JSON.stringify(bundle?.reusableProfiles)===JSON.stringify(portraits)&&bundle?.prepareOutcome==='success'&&bundle?.uploadOutcome==='success'&&Number.isSafeInteger(bundle.artifactId)&&bundle.artifactId>0&&/^[a-f0-9]{64}$/.test(bundle.manifestDigest??''))return {tablet:originalPilots.tablet,ipad:false,phone:false,iphone:false,stockReuseCandidate:true};
  return {...originalPilots,stockReuseCandidate:false};
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){

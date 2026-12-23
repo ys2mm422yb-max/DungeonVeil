@@ -22,15 +22,15 @@ assert(routed.candidate);
 assert(!(await planReadyReuse({...inputs,plan:{...plan,binding_history:{status:'binding',conclusions:['failure']}}})).candidate);
 assert(!(await planReadyReuse({...inputs,plan:{...plan,adaptive_plan:{status:'valid',risk:'critical'}}})).candidate);
 assert(!(await planReadyReuse({...inputs,collect:async()=>{throw Error('API unavailable')}})).candidate);
-assert.deepEqual(routeFullMatrix({tablet:true,ipad:true,phone:true},{candidate:false}),{tablet:true,ipad:true,phone:true,stockReuseCandidate:false});
+assert.deepEqual(routeFullMatrix({tablet:true,ipad:true,phone:true,iphone:true},{candidate:false}),{tablet:true,ipad:true,phone:true,iphone:true,stockReuseCandidate:false});
 const env={GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:'pull_request',GITHUB_SHA:c,GITHUB_RUN_ID:'20',GITHUB_RUN_ATTEMPT:'1'};
 const git=args=>{let k=args.join(' ');if(k.startsWith('ls-tree'))return args.includes('pnpm-lock.yaml')?'100644 blob x pnpm-lock.yaml':'100644 blob x tests';return {'rev-parse HEAD':c,'rev-parse HEAD^{tree}':d,'cat-file -p HEAD':'tree '+d+'\nparent '+b+'\nparent '+a+'\n\nmessage','rev-parse HEAD:.github/workflows/full-game-regression.yml':e,'diff --name-only HEAD --':''}[k]??''};
 assert.deepEqual(bindSource({env,event,git,project:profiles[0]}).parents,[b,a]);
 assert.throws(()=>bindSource({env:{...env,GITHUB_RUN_ATTEMPT:'2'},event,git,project:profiles[0]}));
 const bundle={prepareOutcome:'success',uploadOutcome:'success',artifactId:100,manifestDigest:'a'.repeat(64),reusableProfiles:profiles};
-for(const tablet of [true,false])for(const ipad of [true,false])for(const phone of [true,false]){
- const pilot={tablet,ipad,phone};
- assert.deepEqual(routeFullMatrix(pilot,routed,bundle),{tablet,ipad:false,phone:false,stockReuseCandidate:true});
+for(const tablet of [true,false])for(const ipad of [true,false])for(const phone of [true,false])for(const iphone of [true,false]){
+ const pilot={tablet,ipad,phone,iphone};
+ assert.deepEqual(routeFullMatrix(pilot,routed,bundle),{tablet,ipad:false,phone:false,iphone:false,stockReuseCandidate:true});
  for(const bad of [{...bundle,reusableProfiles:[...profiles,'android-tablet-chromium']},{...bundle,reusableProfiles:[...profiles].reverse()},{...bundle,artifactId:0},{...bundle,uploadOutcome:'failure'}])
   assert.deepEqual(routeFullMatrix(pilot,routed,bad),{...pilot,stockReuseCandidate:false});
 }
