@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 const project = process.env.BROWSER_PROJECT || 'android-tablet-chromium';
-assert(['android-tablet-chromium','ipad-portrait-webkit','android-chromium'].includes(project));
+assert(['android-tablet-chromium','ipad-portrait-webkit','android-chromium','iphone-webkit'].includes(project));
 const baseRef = 'fix/mobile-telegraphs-room-21-50-balance';
 const repo = 'ys2mm422yb-max/DungeonVeil';
 const grepInvert = 'rooms 1-50 produce stable visual evidence across the full run|full room visual evidence';
@@ -13,7 +13,8 @@ const A = new Set('visual-room-chunks visual-audit block-20-main-menu guild-mail
 const B = new Set('kaykit-chapter-evidence upgrade-prestige-visual autopilot-product-journeys spectator-performance player-death-state solo-equipment-legacy guild-raid-lobby-mobile run-gift-authority visible-upgrade-prestige guild-raid-language-portals main-menu-reference solo-equipment-resume mobile-resource-upgrade transient-ui-visual-audit spectator-death-state reduced-motion-menu equipment-responsive profile-layout'.split(' '));
 const ipad=project==='ipad-portrait-webkit';
 const phone=project==='android-chromium';
-const tablet=!phone&&!ipad;
+const iphone=project==='iphone-webkit';
+const tablet=!phone&&!ipad&&!iphone;
 const CHAPTER_TITLES=['compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 1–59)','compact chapter and boss evidence stays readable on the supported portrait device (tablet rooms 60–100)'].sort();
 const CHAPTER_ROOMS=[1,10,11,20,21,30,31,40,41,50,51,59,60,61,69,70,71,79,80,81,89,90,91,99,100];
 const CHAPTER_MEDIA=[...CHAPTER_ROOMS.map(r=>`chapter-evidence-room-${String(r).padStart(2,'0')}-${project}.png`),...['4','8'].map(t=>`chapter-evidence-room-11-after-${t}s-${project}.png`)].sort();
@@ -38,10 +39,10 @@ function read(p){return JSON.parse(fs.readFileSync(p,'utf8'))}
 function git(...args){return execFileSync('git',args,{encoding:'utf8'}).trim()}
 function fixedTargetPushAuthority(event,e=process.env,identity=null){
  const fixedRef='refs/heads/'+baseRef;
- assert(tablet&&e.GITHUB_ACTIONS==='true'&&e.GITHUB_EVENT_NAME==='push'&&e.GITHUB_REPOSITORY===repo);
+ assert((tablet||iphone)&&e.GITHUB_ACTIONS==='true'&&e.GITHUB_EVENT_NAME==='push'&&e.GITHUB_REPOSITORY===repo);
  assert(e.GITHUB_REF===fixedRef&&event?.ref===fixedRef&&event.repository?.full_name===repo);
  assert(e.GITHUB_SERVER_URL==='https://github.com'&&e.GITHUB_WORKFLOW_REF===repo+'/.github/workflows/full-game-regression.yml@'+fixedRef&&e.GITHUB_WORKFLOW_SHA===e.GITHUB_SHA);
- assert(['fgr-plan','tablet-fgr-pilot-shards','tablet-fgr-pilot-join'].includes(e.GITHUB_JOB));
+ assert((iphone?['fgr-plan','iphone-fgr-pilot-shards','iphone-fgr-pilot-join']:['fgr-plan','tablet-fgr-pilot-shards','tablet-fgr-pilot-join']).includes(e.GITHUB_JOB));
  assert(event.forced===false&&event.deleted===false&&event.created===false&&!Object.hasOwn(event,'pull_request'));
  const hex=/^[a-f0-9]{40}$/;
  assert(hex.test(e.GITHUB_SHA)&&hex.test(event.before)&&event.after===e.GITHUB_SHA&&event.head_commit?.id===e.GITHUB_SHA);
@@ -52,7 +53,7 @@ function fixedTargetPushAuthority(event,e=process.env,identity=null){
  const tree=identity?.tree??git('rev-parse','HEAD^{tree}');
  const subject=identity?.subject??git('show','-s','--format=%s','HEAD');
  assert(checkout===e.GITHUB_SHA&&hex.test(tree)&&parents.length===2&&parents.every(x=>hex.test(x))&&parents[0]===event.before&&parents[0]!==parents[1]&&typeof subject==='string'&&subject.length>0);
- return {event:'push',checkout,parents,tree,subject,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT};
+ return {...(iphone?{project}:{}),event:'push',checkout,parents,tree,subject,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT};
 }
 function authorizeTargetPush(receipt,e=process.env,event=read(e.GITHUB_EVENT_PATH),identity=null){
  const a=fixedTargetPushAuthority(event,e,identity);
@@ -62,6 +63,22 @@ function authorizeTargetPush(receipt,e=process.env,event=read(e.GITHUB_EVENT_PAT
 function bindTargetPushReceipt(raw,e=process.env,event=read(e.GITHUB_EVENT_PATH),identity=null){
  assert(Buffer.isBuffer(raw));
  return {...authorizeTargetPush(JSON.parse(raw.toString('utf8')),e,event,identity),selectorSha256:fingerprint(raw)};
+}
+function bindIphoneReadyReceipt(raw,e,event,identity){
+ assert(iphone&&Buffer.isBuffer(raw));
+ const pr=event?.pull_request;
+ const hex=/^[a-f0-9]{40}$/;
+ assert(e.GITHUB_ACTIONS==='true'&&e.GITHUB_EVENT_NAME==='pull_request'&&e.GITHUB_REPOSITORY===repo&&event.repository?.full_name===repo);
+ assert(['iphone-fgr-pilot-shards','iphone-fgr-pilot-join'].includes(e.GITHUB_JOB));
+ assert(pr?.draft===false&&Number.isSafeInteger(pr.number)&&pr.number>0&&pr.base.ref===baseRef&&pr.base.repo.full_name===repo&&pr.head.repo.full_name===repo);
+ assert(hex.test(pr.base.sha)&&hex.test(pr.head.sha)&&hex.test(e.GITHUB_SHA)&&hex.test(identity.tree));
+ assert(e.GITHUB_REF===`refs/pull/${pr.number}/merge`&&identity.checkout===e.GITHUB_SHA);
+ assert.deepEqual(identity.parents,[pr.base.sha,pr.head.sha]);
+ assert(/^[1-9][0-9]*$/.test(e.GITHUB_RUN_ID)&&/^[1-9][0-9]*$/.test(e.GITHUB_RUN_ATTEMPT));
+ const receipt=JSON.parse(raw.toString('utf8'));
+ assert(receipt.schema_version===1&&receipt.event_name==='pull_request'&&receipt.draft===false&&receipt.resolved_mode==='full'&&receipt.base_sha===pr.base.sha&&receipt.head_sha===pr.head.sha);
+ assert(receipt.adaptive_plan?.status==='valid'&&receipt.binding_history?.status==='clear');
+ return {project,checkout:identity.checkout,parents:identity.parents,tree:identity.tree,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number,selectorSha256:fingerprint(raw)};
 }
 function authority(build){
  const e=process.env;
@@ -79,6 +96,7 @@ function authority(build){
  assert(pr.base.ref===baseRef && pr.head.repo.full_name===repo);
  const draftPilot=pr.draft===true && pr.base.sha===target && /^fix\/ci-fgr-tablet-pilot-\d+$/.test(pr.head.ref)
    && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-tablet-pilot -->');
+ if(iphone){assert(digest.test(build)&&digest.test(e.FGR_IPHONE_SELECTOR_SHA));const bound=bindIphoneReadyReceipt(fs.readFileSync(e.FGR_IPHONE_SELECTION),e,event,{checkout,parents,tree:git('rev-parse','HEAD^{tree}')});assert.equal(bound.selectorSha256,e.FGR_IPHONE_SELECTOR_SHA);return {...bound,build};}
  const ready=pr.draft===false && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
    && /^[a-f0-9]{40}$/.test(pr.base.sha) && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA);
  const ipadDraft=pr.draft===true && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
@@ -90,33 +108,33 @@ function authority(build){
    && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA)
    && /^fix\/ci-fgr-phone-pilot-\d+$/.test(pr.head.ref)
    && typeof pr.body==='string' && pr.body.split(/\r?\n/).filter(line=>line==='<!-- dungeon-veil-fgr-phone-pilot -->').length===1;
- assert(ready || (phone ? phoneDraft : ipad ? ipadDraft : draftPilot));
+ assert(ready || (iphone ? false : phone ? phoneDraft : ipad ? ipadDraft : draftPilot));
  assert(e.GITHUB_REF===`refs/pull/${pr.number}/merge` && checkout===e.GITHUB_SHA);
  assert.deepEqual(parents,[pr.base.sha,pr.head.sha]);
  assert(digest.test(build));
- return {...(ipad||phone?{project}:{}),checkout,parents,tree:git('rev-parse','HEAD^{tree}'),build,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number};
+ return {...(ipad||phone||iphone?{project}:{}),checkout,parents,tree:git('rev-parse','HEAD^{tree}'),build,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number};
 }
 function enumerate(j){
  const rows=[];
  function visit(suites){ for(const s of suites){for(const x of s.specs??[]){
   assert.equal(x.tests.length,1);
   const t=x.tests[0]; const file=path.basename(x.file);
-  assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project); if(tablet)assert.equal(t.projectId,project);
+  assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project); if(tablet||iphone)assert.equal(t.projectId,project);
   const stem=file.replace(/\.spec\.mjs$/,''); assert(A.has(stem)!==B.has(stem));
-  rows.push({id:x.id,file,title:x.title,...(phone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
+  rows.push({id:x.id,file,title:x.title,...(phone||iphone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
  } visit(s.suites??[]);}}
  visit(j.suites); assert.equal(new Set(rows.map(x=>x.id)).size,rows.length);
  assert.equal(new Set(rows.map(x=>JSON.stringify([x.file,x.title]))).size,rows.length);
  assert.equal(j.errors?.length,0); return rows;
 }
-const key=r=>JSON.stringify([r.id,r.file,r.title,r.group,...(phone?[r.line,r.column]:[])]);
+const key=r=>JSON.stringify([r.id,r.file,r.title,r.group,...(phone||iphone?[r.line,r.column]:[])]);
 const keys=rows=>rows.map(key).sort();
 function proof(j,a){
- for(const c of (tablet?[j.config,...j.config.projects]:[j.config])) {
+ for(const c of (tablet||iphone?[j.config,...j.config.projects]:[j.config])) {
  const m=c.metadata;
  assert.equal(m.ci.commitHash,a.checkout); assert.equal(m.gitCommit.hash,a.checkout);
  if(a.event==='push'){
-  assert(tablet);
+  assert(tablet||iphone);
   assert.equal(m.ci.prBaseHash,undefined);assert.equal(m.ci.prHref,undefined);
   assert.equal(m.ci.commitHref,`https://github.com/${repo}/commit/${a.checkout}`);
   assert.equal(m.gitCommit.subject,a.subject);assert.equal(m.gitCommit.branch,baseRef);
@@ -133,12 +151,20 @@ function validateShard(j,a,g,expected){
  assert(rows.every(x=>x.group===g));
  assert.deepEqual(keys(rows),keys(expected.filter(x=>x.group===g)));
  for(const {file,title,t,line,column} of rows){
-  const skip=(file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
-   || (phone && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1);
+  const skip=(!iphone && file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
+   || ((phone||iphone) && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1);
   assert.equal(t.results.length,1); assert.equal(t.results[0].retry,0);
-  if(tablet){assert.deepEqual(t.results[0].errors,[]); assert(!t.results[0].error); assert.equal(t.results[0].parallelIndex,0); assert(Number.isSafeInteger(t.results[0].workerIndex)&&t.results[0].workerIndex>=0); assert(Number.isFinite(t.results[0].duration)&&t.results[0].duration>=0);}
+  if(tablet||iphone){assert.deepEqual(t.results[0].errors,[]); assert(!t.results[0].error); assert.equal(t.results[0].parallelIndex,0); assert(Number.isSafeInteger(t.results[0].workerIndex)&&t.results[0].workerIndex>=0); assert(Number.isFinite(t.results[0].duration)&&t.results[0].duration>=0);}
   assert.equal(t.results[0].status,skip?'skipped':'passed');
   assert.equal(t.expectedStatus,skip?'skipped':'passed'); assert.equal(t.status,skip?'skipped':'expected');
+ }
+ if(iphone&&g==='A'){
+   const t=rows.find(x=>x.file==='worldboss-block1.spec.mjs'&&x.title==='world boss loads the original FBX and accepts movement plus dash')?.t;
+   assert(t);const images=t.results[0].attachments.filter(x=>x.name==='worldboss-block1-ready.png'&&x.contentType==='image/png');
+   assert.equal(images.length,1);const encoded=images[0].body;
+   assert(typeof encoded==='string'&&encoded.length<=24*1024*1024);
+   const img=Buffer.from(encoded,'base64');assert.equal(img.toString('base64'),encoded);
+   assert(img.length>=33&&img.length<=16*1024*1024);validateTabletPng(img,1179,2556);
  }
  const skips=rows.filter(r=>r.t.status==='skipped').length;
  assert.equal(skips,g==='A'?(phone?2:1):0);
@@ -152,13 +178,13 @@ function normalizedTabletConfig(config,{catalog=false}={}){
 }
 function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const rows=enumerate(cat);
- if(tablet){
+ if(tablet||iphone){
   assert.deepEqual([cat.stats.expected,cat.stats.skipped,cat.stats.unexpected,cat.stats.flaky],[0,rows.length,0,0]);
   for(const x of rows){assert.deepEqual(x.t.results,[]);assert.equal(x.t.expectedStatus,'passed');}
   const cfg=normalizedTabletConfig(cat.config,{catalog:true});
   assert.deepEqual(normalizedTabletConfig(ar.config,{catalog:true}),cfg);assert.deepEqual(normalizedTabletConfig(br.config,{catalog:true}),cfg);assert.deepEqual(normalizedTabletConfig(ar.config),normalizedTabletConfig(br.config));
-  const chapterRows=rows.filter(x=>x.file==='kaykit-chapter-evidence.spec.mjs');
-  assert.deepEqual(chapterRows.map(x=>x.title).sort(),CHAPTER_TITLES,'tablet chapter exact scope drift');assert(chapterRows.every(x=>x.group==='B'),'chapter cohort drift');
+  if(tablet){const chapterRows=rows.filter(x=>x.file==='kaykit-chapter-evidence.spec.mjs');
+  assert.deepEqual(chapterRows.map(x=>x.title).sort(),CHAPTER_TITLES,'tablet chapter exact scope drift');assert(chapterRows.every(x=>x.group==='B'),'chapter cohort drift');}
  }
  // The Settings safe-area regression is a required Cohort A case on every profile.
  const settingsRows=rows.filter(x=>x.file==='block-20-main-menu.spec.mjs' && x.title==='Block 20 Settings header and back button clear the portrait top safe area');
@@ -167,7 +193,7 @@ function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const audioRows=rows.filter(x=>x.file===soloAudioFile && x.title===soloAudioTitle);
  assert.equal(audioRows.length,expectSoloAudio?1:0);
  if(expectSoloAudio) assert.equal(audioRows[0].group,'B');
- const expectedCounts=phone?[46,31]:ipad?[35,41]:[43,35];
+ const expectedCounts=phone?[46,31]:ipad?[35,41]:iphone?[43,34]:[43,35];
  if(expectSoloAudio) expectedCounts[1]++;
 
  assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
@@ -189,10 +215,10 @@ function publish(target,report){
 function lastRunProof(dir){const raw=fs.readFileSync(path.join(dir,'last-run.json'));assert.deepEqual(JSON.parse(raw),{status:'passed',failedTests:[]},'last-run marker not passed');return fingerprint(raw);}
 const CRC_TABLE=Uint32Array.from({length:256},(_,i)=>{let r=i;for(let k=0;k<8;k++)r=(r>>>1)^((r&1)?0xedb88320:0);return r>>>0;});
 function pngCrc(b){let crc=0xffffffff;for(const byte of b)crc=(crc>>>8)^CRC_TABLE[(crc^byte)&255];return (crc^0xffffffff)>>>0;}
-function validateTabletPng(b){
+function validateTabletPng(b,expectedWidth=1600,expectedHeight=2560){
  assert.equal(b.subarray(0,8).toString('hex'),'89504e470d0a1a0a');let off=8,width,height,channels,pngDone=false,hadHeader=false,hadData=false,dataEnded=false;const data=[];
  while(off<b.length){assert(off+12<=b.length,'truncated PNG chunk');const len=b.readUInt32BE(off),end=off+12+len;assert(end<=b.length,'truncated PNG data');const type=b.toString('ascii',off+4,off+8),payload=b.subarray(off+8,end-4);assert(/^[A-Za-z]{4}$/.test(type),'bad PNG chunk name');assert.equal(pngCrc(b.subarray(off+4,end-4)),b.readUInt32BE(end-4),'PNG CRC mismatch');
-  if(!hadHeader){assert.equal(type,'IHDR');assert.equal(len,13);width=payload.readUInt32BE(0);height=payload.readUInt32BE(4);assert.equal(width,1600);assert.equal(height,2560);assert.equal(payload[8],8);assert([2,6].includes(payload[9]),'unexpected screenshot color type');channels=payload[9]===2?3:4;assert.deepEqual([...payload.subarray(10)], [0,0,0]);hadHeader=true;}
+  if(!hadHeader){assert.equal(type,'IHDR');assert.equal(len,13);width=payload.readUInt32BE(0);height=payload.readUInt32BE(4);assert.equal(width,expectedWidth);assert.equal(height,expectedHeight);assert.equal(payload[8],8);assert([2,6].includes(payload[9]),'unexpected screenshot color type');channels=payload[9]===2?3:4;assert.deepEqual([...payload.subarray(10)], [0,0,0]);hadHeader=true;}
   else if(type==='IDAT'){assert(!dataEnded);hadData=true;data.push(payload);}
   else if(type==='IEND'){assert(hadData&&len===0&&end===b.length,'incomplete PNG IEND');pngDone=true;break;}
   else{assert(type!=='IHDR'&&(type==='PLTE'||type[0]===type[0].toLowerCase()),'unknown critical PNG chunk');if(hadData)dataEnded=true;}
@@ -209,7 +235,7 @@ function chapterManifest(dir){
 }
 function createTabletProof(g,reportPath){const dir=path.dirname(reportPath);const lastRunSha256=lastRunProof(dir);if(g==='A')return {lastRunSha256};const raw=chapterManifest(dir);fs.writeFileSync(path.join(dir,'chapter-media-manifest.json'),raw,{flag:'wx'});return {lastRunSha256,chapterMediaManifestSha256:fingerprint(raw)};}
 function verifyTabletProof(g,reportPath,receipt){const dir=path.dirname(reportPath);assert.equal(receipt.lastRunSha256,lastRunProof(dir));delete receipt.lastRunSha256;if(g==='B'){const raw=fs.readFileSync(path.join(dir,'chapter-media-manifest.json'));assert.equal(receipt.chapterMediaManifestSha256,fingerprint(raw));assert.deepEqual(raw,chapterManifest(dir));delete receipt.chapterMediaManifestSha256;}else assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}
-export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,proof};
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,bindIphoneReadyReceipt,proof};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
  if(mode==='authorize-target-push'){assert.equal(args.length,1);authorizeTargetPush(read(args[0]));}
@@ -217,14 +243,14 @@ if(process.argv[1]===new URL(import.meta.url).pathname){
   const [g]=args;assert(['A','B','ALL'].includes(g));
   for(const x of [...configuration,...(g==='ALL'?[]:[...(g==='A'?A:B)].map(s=>`tests/${s.replaceAll('-','[-]')}[.]spec[.]mjs$`))])console.log(x);
  }else if(mode==='receipt'){
-  const [g,build]=args;assert(['A','B'].includes(g));const report=fs.readFileSync(args[2]); const a=authority(build); proof(JSON.parse(report),a); console.log(JSON.stringify({...a,group:g,reportSha256:fingerprint(report),...(g==='A'?{catalogSha256:fingerprint(fs.readFileSync(args[3]))}:{}),...(tablet?createTabletProof(g,args[2]):{})}));
+  const [g,build]=args;assert(['A','B'].includes(g));const report=fs.readFileSync(args[2]); const a=authority(build); proof(JSON.parse(report),a); console.log(JSON.stringify({...a,group:g,reportSha256:fingerprint(report),...(g==='A'?{catalogSha256:fingerprint(fs.readFileSync(args[3]))}:{}),...(tablet?createTabletProof(g,args[2]):iphone?{lastRunSha256:lastRunProof(path.dirname(args[2]))}:{})}));
  }else if(mode==='join'){
   const [catalog,aReport,bReport,receiptA,receiptB,build,out]=args;
   const ar=fs.readFileSync(aReport),br=fs.readFileSync(bReport);const ra=read(receiptA),rb=read(receiptB);
   const cat=fs.readFileSync(catalog);assert.equal(ra.catalogSha256,fingerprint(cat));assert(!Object.hasOwn(rb,'catalogSha256'));delete ra.catalogSha256;
   assert.equal(ra.reportSha256,fingerprint(ar));assert.equal(rb.reportSha256,fingerprint(br));
   delete ra.reportSha256;delete rb.reportSha256;
-  if(tablet){verifyTabletProof('A',aReport,ra);verifyTabletProof('B',bReport,rb);}
+  if(tablet){verifyTabletProof('A',aReport,ra);verifyTabletProof('B',bReport,rb);}else if(iphone){for(const [receipt,reportPath] of [[ra,aReport],[rb,bReport]]){assert.equal(receipt.lastRunSha256,lastRunProof(path.dirname(reportPath)));delete receipt.lastRunSha256;assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}}
   const a=authority(build);
   const expectSoloAudio=requiresSoloAudioCase(git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`));
   publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio}));
