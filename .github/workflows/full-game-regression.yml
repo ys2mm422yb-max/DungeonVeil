@@ -21,6 +21,7 @@ on:
       - '.github/scripts/fgr-iphone-cohorts.test.mjs'
       - '.github/scripts/fgr-terminal-proof.mjs'
       - '.github/scripts/fgr-target-push-authority.test.mjs'
+      - '.github/scripts/fgr-draft-tablet-authority.test.mjs'
       - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
@@ -39,6 +40,7 @@ on:
       - '.github/scripts/fgr-iphone-cohorts.test.mjs'
       - '.github/scripts/fgr-terminal-proof.mjs'
       - '.github/scripts/fgr-target-push-authority.test.mjs'
+      - '.github/scripts/fgr-draft-tablet-authority.test.mjs'
       - '.github/scripts/fgr-reuse/**'
       - '.github/scripts/product-chapter-first/restore-product-media.mjs'
       - '.github/PULL_REQUEST_TEMPLATE.md'
@@ -75,6 +77,7 @@ jobs:
       iphone-selector-sha: ${{ steps.select.outputs.iphone-selector-sha }}
       reuse-source-run: ${{ steps.select.outputs.reuse-source-run }}
       push-selector-sha: ${{ steps.select.outputs.push-selector-sha }}
+      tablet-draft-selector-sha: ${{ steps.select.outputs.tablet-draft-selector-sha }}
     steps:
       - name: Check out exact requested head
         uses: actions/checkout@v4
@@ -165,6 +168,7 @@ jobs:
           pilot=false
           ready_pilots=false
           push_selector_sha=""
+          tablet_draft_selector_sha=""
           if [[ "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request ]] &&
              jq -e --arg repo "$GITHUB_REPOSITORY" '
                .pull_request as $pr
@@ -212,6 +216,19 @@ jobs:
             else
               echo 'Binding history retained: run full tablet A/B cohorts; iPad and phone remain stock unless separately admitted.'
             fi
+          fi
+          # Ordinary exact full Drafts can use the same tablet A/B topology, not reuse.
+          # Unknown authority keeps stock; old dedicated pilot is unchanged.
+          if [[ "$pilot" == false && "$mode" == full && "$GITHUB_EVENT_NAME" == pull_request &&
+                "$PR_DRAFT" == true && "$GITHUB_RUN_ATTEMPT" == 1 &&
+                "$GITHUB_REPOSITORY" == 'ys2mm422yb-max/DungeonVeil' &&
+                "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] &&
+             timeout --signal=TERM --kill-after=5s 15s gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" > "$RUNNER_TEMP/fgr-draft-merge.json" 2>/dev/null &&
+             candidate_draft_sha="$(BROWSER_PROJECT=android-tablet-chromium node .github/scripts/fgr-tablet-cohorts.mjs authorize-draft-tablet "$receipt" "$RUNNER_TEMP/fgr-draft-merge.json" "$changed_files" 2>/dev/null)" &&
+             [[ "$candidate_draft_sha" =~ ^[a-f0-9]{64}$ ]]; then
+            pilot=true
+            tablet_draft_selector_sha="$candidate_draft_sha"
+            echo 'Exact full ordinary Draft: tablet A/B; all other source lanes unchanged.'
           fi
           # Only fixed-target, actual two-parent merge pushes may use the tablet topology.
           # An unknown/malformed push retains the existing untouched stock full route.
@@ -297,6 +314,7 @@ jobs:
             # completes; a metadata candidate alone does not change routing.
           fi
           echo "push-selector-sha=$push_selector_sha" >> "$GITHUB_OUTPUT"
+          echo "tablet-draft-selector-sha=$tablet_draft_selector_sha" >> "$GITHUB_OUTPUT"
           echo "tablet-pilot=$pilot" >> "$GITHUB_OUTPUT"
           echo "ipad-pilot=$ipad_pilot" >> "$GITHUB_OUTPUT"
           echo "phone-pilot=$phone_pilot" >> "$GITHUB_OUTPUT"
@@ -349,7 +367,7 @@ jobs:
           node artifacts/dungeon-rpg/scripts/validate-full-game-regression-scope.mjs
           node artifacts/dungeon-rpg/scripts/prepare-player-death-success-evidence.mjs --self-test
           node .github/scripts/fgr-reuse/self-test.mjs
-          node --test .github/scripts/fgr-target-push-authority.test.mjs .github/scripts/fgr-iphone-cohorts.test.mjs
+          node --test .github/scripts/fgr-target-push-authority.test.mjs .github/scripts/fgr-iphone-cohorts.test.mjs .github/scripts/fgr-draft-tablet-authority.test.mjs
       - name: Audit every asset
         run: pnpm --filter @workspace/dungeon-rpg audit:assets
       - name: Audit all social and menu systems
@@ -956,6 +974,7 @@ jobs:
       COHORT: ${{ matrix.cohort }}
       EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
       FGR_PUSH_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.push-selector-sha }}
+      FGR_DRAFT_TABLET_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.tablet-draft-selector-sha }}
       BROWSER_PROJECT: android-tablet-chromium
     steps:
       - uses: actions/checkout@v4
@@ -984,6 +1003,12 @@ jobs:
         with:
           name: ${{ format('dungeon-veil-fgr-pilot-build-{0}-attempt-{1}', github.sha, github.run_attempt) }}
           path: artifacts/dungeon-rpg/dist/public
+      - name: Download exact ordinary Draft tablet selector receipt
+        if: env.FGR_DRAFT_TABLET_SELECTOR_SHA != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: full-game-regression-selection-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/fgr-draft-tablet-selection
       - name: Download exact target-push selector receipt
         if: github.event_name == 'push'
         uses: actions/download-artifact@v4
@@ -996,6 +1021,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export FGR_DRAFT_TABLET_SELECTION="$RUNNER_TEMP/fgr-draft-tablet-selection/full-game-regression-selection-receipt.json"
           export FGR_PUSH_SELECTION="$RUNNER_TEMP/fgr-push-selection/full-game-regression-selection-receipt.json"
           stage="$RUNNER_TEMP/fgr-tablet-pilot"
           mkdir -p "$stage"
@@ -1092,6 +1118,7 @@ jobs:
     env:
       EXPECTED_BUILD: ${{ needs.static-regression.outputs.tablet-build }}
       FGR_PUSH_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.push-selector-sha }}
+      FGR_DRAFT_TABLET_SELECTOR_SHA: ${{ needs.fgr-plan.outputs.tablet-draft-selector-sha }}
       SHARD_RESULT: ${{ needs.tablet-fgr-pilot-shards.result }}
       BUILD_RESULT: ${{ needs.static-regression.result }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -1113,6 +1140,12 @@ jobs:
         with:
           name: fgr-tablet-pilot-B-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fgr-b
+      - name: Download exact ordinary Draft tablet selector receipt
+        if: env.FGR_DRAFT_TABLET_SELECTOR_SHA != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: full-game-regression-selection-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/fgr-draft-tablet-selection
       - name: Download exact target-push selector receipt
         if: github.event_name == 'push'
         uses: actions/download-artifact@v4
@@ -1123,6 +1156,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          export FGR_DRAFT_TABLET_SELECTION="$RUNNER_TEMP/fgr-draft-tablet-selection/full-game-regression-selection-receipt.json"
           export FGR_PUSH_SELECTION="$RUNNER_TEMP/fgr-push-selection/full-game-regression-selection-receipt.json"
           a="$RUNNER_TEMP/fgr-a"
           b="$RUNNER_TEMP/fgr-b"
