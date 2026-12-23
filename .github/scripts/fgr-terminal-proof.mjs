@@ -39,6 +39,10 @@ function verifyPostDeathAttack(t,a){
  assert.equal(p.afterAttackAt,t.after.playerLastAttackTime);
  assert(Number.isFinite(lethal)&&lethal>0&&p.afterAttackAt<=lethal);
 }
+export function terminalHeadForAuthority(authority,project){
+ assert(authority.event===undefined || authority.event==='pull_request' || (authority.event==='push'&&project===PROJECT));
+ return authority.event==='push'?authority.checkout:authority.parents[1];
+}
 export function verifyTerminal({evidence,video,authority,project=PROJECT}){
  assert(project===PROJECT||project===PHONE);
  if(project===PHONE)assert.equal(authority.project,PHONE);
@@ -48,7 +52,7 @@ export function verifyTerminal({evidence,video,authority,project=PROJECT}){
  const v=directory(video,{[prefix+'.webm']:'video'});
  assert(e.total+v.total<=CAP);
  for(const m of [e.meta,v.meta]){
-  assert.equal(m.version,1);assert.equal(m.headSha,authority.parents[1]);assert.equal(m.checkoutSha,authority.checkout);
+  assert.equal(m.version,1);assert.equal(m.headSha,terminalHeadForAuthority(authority,project));assert.equal(m.checkoutSha,authority.checkout);
   assert.equal(m.runId,Number(authority.run));assert.equal(m.runAttempt,Number(authority.attempt));
   assert.equal(m.project,project);assert.equal(m.specFile,'player-death-state.spec.mjs');assert.equal(m.testTitle,TITLE);
   assert.equal(m.files.length,3);assert.deepEqual(m.files,m.files.filter(x=>[...e.meta.artifactFiles,...v.meta.artifactFiles].some(y=>JSON.stringify(x)===JSON.stringify(y))));
