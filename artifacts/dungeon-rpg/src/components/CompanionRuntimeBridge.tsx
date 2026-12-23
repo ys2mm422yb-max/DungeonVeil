@@ -5,6 +5,7 @@ import { getMyCoopLobby } from '../game/coopLobbyOnline';
 import {
   companionDamageAttributionV4,
   createCompanionReservationV4,
+  resolveCompanionCriticalTargetV4,
   type CompanionRoleV4,
 } from '../game/companionReserveV4';
 import {
@@ -44,8 +45,10 @@ type CompanionDamageFeedback = {
 type ProjectedPoint = { left: number; top: number; clamped: boolean };
 
 type RecentCombatTarget = {
-  target: GameState['enemies'][number];
+  enemyList: GameState['enemies'];
+  livingActors: ReadonlyMap<string, GameState['enemies'][number]>;
   observedAt: number;
+  observedAttackAt: number;
 };
 
 const clamp = (value: number, minimum: number, maximum: number) => Math.max(minimum, Math.min(maximum, value));
@@ -345,8 +348,14 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
         return;
       }
 
-      if (target) recentCombatTargetRef.current = { target, observedAt: now };
-      else if (previousCombatTarget && now - previousCombatTarget.observedAt > RECENT_COMBAT_TARGET_MS) recentCombatTargetRef.current = null;
+      if (activeRole === 'critical-support') {
+        recentCombatTargetRef.current = {
+          enemyList: state.enemies,
+          livingActors: new Map(state.enemies.filter(enemy => !enemy.isDead && enemy.hp > 0).map(enemy => [enemy.id, enemy])),
+          observedAt: now,
+          observedAttackAt: state.player.lastAttackTime,
+        };
+      }
 
       if (target && now - lastBasicAttackRef.current >= companionAttackIntervalV5(activeLevel)) {
         const origin = localCompanionOrigin(state);
@@ -388,8 +397,23 @@ export function CompanionRuntimeBridge({ gameState, role, level, mode }: Props) 
 
       if (activeRole === 'critical-support') {
         const playerAttack = state.player.lastAttackTime;
+        // Khar follows the arrow's real primary target, not the next nearby enemy.
+        const livingTarget = resolveCompanionCriticalTargetV4(state.player.lastAttackTargetId, state.enemies);
+        const shotTargetId = state.player.lastAttackTargetId;
+        const previousActor = shotTargetId === undefined ? undefined : previousCombatTarget?.livingActors.get(shotTargetId);
+        // A retired corpse may still supply presentation for its own arrow, never for a replacement.
+        const currentActor = shotTargetId === undefined ? undefined : state.enemies.find(enemy => enemy.id === shotTargetId);
+        const target = previousActor && previousActor !== livingTarget ? undefined : livingTarget;
         const recentTarget = previousCombatTarget && now - previousCombatTarget.observedAt <= RECENT_COMBAT_TARGET_MS
-          ? previousCombatTarget.target
+          // A RAF frame stamp can precede work that ran causally before its arrow.
+          // Compare engine attack stamps for order, wall observations only for age.
+          && previousCombatTarget.observedAttackAt < playerAttack
+          && playerAttack <= now && now - playerAttack <= RECENT_COMBAT_TARGET_MS
+          && state.player.lastAttackDirectKillAt === playerAttack
+          && previousActor && previousActor.hp <= 0 && previousActor.lastHitTime === playerAttack
+          && previousCombatTarget.enemyList === state.enemies
+          && (currentActor === previousActor || (!currentActor && previousActor.isDead))
+          ? previousActor
           : null;
         const criticalTarget = recentTarget ?? target;
         if (criticalTarget && playerAttack > lastPlayerAttackRef.current && now - lastSpecialActionRef.current >= CRITICAL_SUPPORT_SPECIAL_COOLDOWN_MS) {
