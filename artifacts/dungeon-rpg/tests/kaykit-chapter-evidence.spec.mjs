@@ -120,6 +120,165 @@ async function captureRoom11StallSequence(page, projectName, markPhase) {
   markPhase('room11SecondScreenshot');
 }
 
+// Keep this added journey in the canonical FGR case (and local focused QA).
+// Product still captures every existing chapter image but does not repeat it.
+const focusedWallJourney = !process.env.GITHUB_WORKFLOW || process.env.GITHUB_WORKFLOW === 'Full Game Regression';
+
+async function wallFrame(page, room) {
+  const frame = await page.evaluate(() => {
+    const wall = window.__dungeonVeilWallEvidence?.();
+    const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+    const host = document.querySelector('[data-testid="run-three-host"]');
+    const canvas = host?.querySelector('canvas');
+    const rect = canvas?.getBoundingClientRect();
+    let perf = null;
+    try { perf = JSON.parse(localStorage.getItem('dungeon-veil-performance') || 'null'); } catch {}
+    return { wall, run, expected: host?.dataset.roomPaintExpectedKey, ready: host?.dataset.roomPaintReadyKey,
+      canvas: canvas && rect ? { width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height, dpr: devicePixelRatio } : null,
+      perf };
+  });
+  expect(frame.wall?.floor).toBe(room);
+  expect(frame.run?.floor).toBe(room);
+  expect(frame.run?.status).toBe('playing');
+  expect(frame.wall.key).toBe(frame.expected);
+  expect(frame.ready).toBe(frame.expected);
+  expect(frame.canvas?.width).toBeGreaterThan(0);
+  expect(frame.canvas?.height).toBeGreaterThan(0);
+  return frame;
+}
+
+async function pressWallDirection(page, key, ms) {
+  await page.keyboard.down(key);
+  try { await page.waitForTimeout(ms); } finally { await page.keyboard.up(key); }
+}
+
+async function moveWallPlayer(page, room, key, target, axis) {
+  // Bound by both pulses and total duration; never bypass collision or reset.
+  const deadline = Date.now() + 6_000;
+  let frame = await wallFrame(page, room);
+  for (let pulse = 0; pulse < 20 && Date.now() < deadline; pulse++) {
+    const remaining = target - frame.wall[axis];
+    if (Math.abs(remaining) <= 0.6) return frame;
+    const direction = remaining > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
+      : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
+    await pressWallDirection(page, direction, Math.abs(remaining) > 1.5 ? 180 : 75);
+    frame = await wallFrame(page, room);
+    expect(frame.wall.key).toBe(key);
+  }
+  expect(Math.abs(target - frame.wall[axis]), 'bounded real-input movement reached target').toBeLessThanOrEqual(0.6);
+  return frame;
+}
+
+async function captureWallFrame(page, testInfo, room, phase, key) {
+  const before = await wallFrame(page, room);
+  expect(before.wall.key).toBe(key);
+  const png = await page.screenshot({ fullPage: false, scale: 'css' });
+  const after = await wallFrame(page, room);
+  expect(after.wall.key).toBe(key);
+  await testInfo.attach(`room-${room}-wall-${phase}.png`, { body: png, contentType: 'image/png' });
+  return { before, after };
+}
+
+function frontPair(wall) {
+  const ordered = wall.walls.filter(w => w.role === 'front-wall' && w.z > 0 && Math.abs(w.x - wall.playerX) <= 2.15)
+    .sort((a,b) => Math.abs(a.x-wall.playerX)-Math.abs(b.x-wall.playerX));
+  const distinct = [];
+  for (const w of ordered) if (!distinct.some(p => Math.abs(p.x-w.x) < 0.5)) distinct.push(w);
+  expect(distinct.length, 'two distinct overlapping front centers').toBeGreaterThanOrEqual(2);
+  return distinct.slice(0,2).map(w => w.id);
+}
+
+function verifyWallPair(frame, ids, near) {
+  const rows = ids.map(id => frame.wall.walls.find(w => w.id === id));
+  expect(rows.every(Boolean)).toBe(true);
+  for (const w of rows) {
+    expect(w.materials.every(m => m.depthTest === true)).toBe(true);
+    if (near) {
+      expect(w.fade).toBeLessThan(0.2);
+      expect(w.materials.every(m => m.depthWrite === false)).toBe(true);
+    } else {
+      expect(w.fade).toBeGreaterThan(0.95);
+    }
+  }
+  const back = frame.wall.walls.filter(w => w.role === 'back-wall');
+  expect(back.length).toBeGreaterThan(0);
+  expect(back.every(w => w.fade > 0.99 && w.materials.every(m => m.depthTest === true))).toBe(true);
+}
+
+async function settleWallPair(page, room, key, ids, near) {
+  await expect.poll(async () => {
+    const frame = await wallFrame(page, room);
+    if (frame.wall.key !== key) return false;
+    return ids.every(id => {
+      const row = frame.wall.walls.find(w => w.id === id);
+      return row && (near ? row.fade < 0.2 : row.fade > 0.95);
+    });
+  }, { timeout: 3_000, intervals: [100, 200, 300] }).toBe(true);
+}
+
+async function focusedChapterJourney(page, testInfo, room) {
+  await expect.poll(() => page.evaluate(expected => {
+    const sample = window.__dungeonVeilWallEvidence?.();
+    const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+    return sample?.floor === expected && run?.floor === expected && run?.status === 'playing';
+  }, room), { timeout: 3_000, intervals: [100, 200, 300] }).toBe(true);
+  const baseline = await wallFrame(page, room);
+  const { key } = baseline.wall;
+  expect(baseline.run.maxHp).toBe(9999 + 44); // boosted QA base plus seeded lv3 ranger-cloak; not balance acceptance
+  expect(baseline.run.livingEnemies).toBeGreaterThan(0);
+  const receipt = { room, scope: 'forced QA room entry; boosted stats; trusted keyboard movement; no natural clear or portal claim', baseline };
+  if (room === 10) {
+    await expect(page.getByTestId('run-enemy-status')).toHaveText('BOSSRAUM');
+    const ids = frontPair(baseline.wall);
+    await settleWallPair(page, room, key, ids, true);
+    receipt.near = await captureWallFrame(page, testInfo, room, 'near', key);
+    verifyWallPair(receipt.near.before, ids, true);
+    verifyWallPair(receipt.near.after, ids, true);
+    const x = receipt.near.before.wall.playerX;
+    const z = receipt.near.before.wall.playerZ;
+    const away = await moveWallPlayer(page, room, key, x + 5.3, 'playerX');
+    expect(away.wall.playerX-x).toBeGreaterThan(4.5);
+    expect(Math.abs(away.wall.playerZ-z)).toBeLessThan(0.75);
+    await settleWallPair(page, room, key, ids, false);
+    receipt.away = await captureWallFrame(page, testInfo, room, 'away', key);
+    verifyWallPair(receipt.away.before, ids, false);
+    verifyWallPair(receipt.away.after, ids, false);
+    await moveWallPlayer(page, room, key, x, 'playerX');
+    await settleWallPair(page, room, key, ids, true);
+    receipt.returned = await captureWallFrame(page, testInfo, room, 'return', key);
+    verifyWallPair(receipt.returned.before, ids, true);
+    verifyWallPair(receipt.returned.after, ids, true);
+    await moveWallPlayer(page, room, key, 7.5, 'playerZ');
+  } else {
+    // Room11's central chest and shrine are not a path; remain near the lower lane.
+    await moveWallPlayer(page, room, key, baseline.wall.playerX + 2.5, 'playerX');
+    await moveWallPlayer(page, room, key, 8.5, 'playerZ');
+  }
+  const combat = await wallFrame(page, room);
+  const prefix = room === 10 ? 'telegraph-room10-range-' : 'telegraph-';
+  await expect.poll(async () => {
+    const frame = await wallFrame(page, room);
+    return frame.wall.key === key && frame.run.effects.some(id => id.startsWith(prefix));
+  }, { timeout: 8_000, intervals: [60, 100, 200] }).toBe(true);
+  receipt.warning = await captureWallFrame(page, testInfo, room, 'warning', key);
+  // A transient warning may vanish during capture; original image must be reviewed.
+  expect(receipt.warning.before.run.effects.some(id => id.startsWith(prefix))).toBe(true);
+  await expect.poll(async () => {
+    const frame = await wallFrame(page, room);
+    return frame.wall.key === key && frame.run.playerLastAttackTime > combat.run.playerLastAttackTime
+      && frame.run.damageNumbers.some(id => id.startsWith('dmg-'));
+  }, { timeout: 6_000, intervals: [100, 200, 300] }).toBe(true);
+  receipt.combat = await captureWallFrame(page, testInfo, room, 'combat', key);
+  await expect.poll(async () => {
+    const frame = await wallFrame(page, room);
+    return frame.wall.key === key && frame.perf?.floor === room && frame.perf.at > (baseline.perf?.at || 0);
+  }, { timeout: 3_000, intervals: [100, 200, 300] }).toBe(true);
+  receipt.final = await wallFrame(page, room);
+  expect(receipt.final.canvas).toEqual(baseline.canvas);
+  expect(receipt.final.perf?.floor).toBe(room);
+  await testInfo.attach(`room-${room}-wall-receipt.json`, { body: Buffer.from(JSON.stringify(receipt)), contentType: 'application/json' });
+}
+
 async function chapterEvidence(page, testInfo, rooms) {
   test.setTimeout(480_000);
   const issues = [];
@@ -156,6 +315,10 @@ async function chapterEvidence(page, testInfo, rooms) {
       });
       markPhase('screenshot');
       if (room === 11) await captureRoom11StallSequence(page, testInfo.project.name, markPhase);
+      if (focusedWallJourney && (room === 10 || room === 11)) {
+        await focusedChapterJourney(page, testInfo, room);
+        markPhase('focusedWallJourney');
+      }
       completed = true;
     } finally {
       const now = performance.now();

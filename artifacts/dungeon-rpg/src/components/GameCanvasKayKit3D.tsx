@@ -13,6 +13,7 @@ import { loadKayKitManifest } from './kaykitManifest3D';
 import { loadMetaProgression } from '../game/metaStoreV4';
 import { resolveEquippedPlayerBody } from '../game/equippedPlayerBody';
 import { currentSoloRestartRevision, runRoomPaintKey, setRunPortraitPresentationPending } from '../game/runPortraitPresentation';
+import { collectRoomWallEvidence, installRoomWallEvidence } from './roomWallEvidence';
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
 const GLTF_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js';
@@ -134,6 +135,28 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
 
     const mapX = (state: GameState, value: number) => value / TILE - state.map.width / 2 + 0.5;
     const mapZ = (state: GameState, value: number) => value / TILE - state.map.height / 2 + 0.5;
+
+    // QA-only, read-only snapshot of the current committed room's wall materials.
+    const unbindRoomWallEvidence = installRoomWallEvidence(() => {
+      const state = stateRef.current;
+      const key = runRoomPaintKey(state);
+      const lifecycle = document.documentElement.dataset;
+      return collectRoomWallEvidence({
+        floor: state.floor, key, expected: host.dataset.roomPaintExpectedKey,
+        ready: host.dataset.roomPaintReadyKey, activeKey: lastRoomKey,
+        pending: Boolean(pendingRoomKey || roomPaintRoot), disposed,
+        attached: Boolean(host.isConnected && roomRoot && roomRoot.parent === scene
+          && renderer && !renderer.getContext().isContextLost()),
+        portrait: lifecycle.dungeonVeilOrientation !== 'blocked'
+          && !renderer?.domElement?.dataset?.runFrameOrientation,
+        lifecycleReady: lifecycle.dungeonVeilRoomBuildState === 'ready'
+          && Number(lifecycle.dungeonVeilRoomBuildFloor) === state.floor,
+        playing: state.status === 'playing' && lifecycle.dungeonVeilRunMode === 'solo',
+        playerX: Number(camera?.userData?.dungeonPlayerX),
+        playerZ: Number(camera?.userData?.dungeonPlayerZ),
+        room: roomRoot?.userData?.room,
+      });
+    });
 
     const clearRoomPaintState = (key?: string) => {
       if (!key || host.dataset.roomPaintExpectedKey === key) delete host.dataset.roomPaintExpectedKey;
@@ -1369,6 +1392,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     boot().catch(error => console.error('KayKit run renderer failed', error));
     return () => {
       disposed = true;
+      unbindRoomWallEvidence();
       delete host.dataset.runRendererReady;
       roomGeneration += 1;
       clearRoomPaintState();

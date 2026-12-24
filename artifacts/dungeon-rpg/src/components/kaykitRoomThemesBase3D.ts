@@ -1,3 +1,4 @@
+import { paintRoomPilotFocal } from './roomAtmospherePilot3D';
 import { loadKayKitManifest, modelUrl } from './kaykitManifest3D';
 import { buildKayKitOuterWorld, preloadKayKitOuterWorld } from './kaykitOuterWorld3D';
 import { logicalRoomSetpieces, type LogicalRoomSetpiece } from '../game/logicalRoomSetpieces';
@@ -276,6 +277,7 @@ export function buildKayKitRoomTheme(THREE: any, room: number) {
         scaleClass: roomPropScaleClass(piece),
       },
     };
+    if (room === 10 || room === 11) paintRoomPilotFocal(root, object, room, piece.model);
     root.add(object);
   })).then(() => outer.userData?.ready ?? Promise.resolve()).then(() => undefined);
 
