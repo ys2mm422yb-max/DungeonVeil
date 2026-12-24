@@ -1,3 +1,4 @@
+import { registerChapterActorBody } from './chapterActorDrawEvidence';
 import type { Enemy } from '../game/entities';
 import { bossAttackContract } from '../game/bossAttackTelegraphs';
 import { enemyVisualProfile } from '../game/enemyRegionalIdentity';
@@ -276,6 +277,7 @@ async function createDedicatedImportedVisual(
   THREE: any,
   enemy: Enemy & { enemyType: (typeof IMPORTED_ENEMY_TYPES)[number] },
 ): Promise<KayKitEnemyVisual> {
+  const chapterActor = { id: enemy.id, spawnTime: enemy.spawnTime };
   const [prototype, skeletonUtils] = await Promise.all([
     loadImportedPrototype(enemy.enemyType),
     import(/* @vite-ignore */ SKELETON_UTILS_URL) as any,
@@ -287,6 +289,7 @@ async function createDedicatedImportedVisual(
   prepareImportedModel(scene);
   centerSceneOnRoot(THREE, scene);
   root.add(scene);
+  registerChapterActorBody(scene, chapterActor);
 
   const shadowRadius = enemy.enemyType === 'spider' ? 0.68 : enemy.enemyType === 'vampire' ? 0.52 : 0.48;
   const shadow = new THREE.Mesh(

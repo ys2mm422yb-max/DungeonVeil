@@ -135,12 +135,19 @@ function tagOccluder(object: any, role?: RoomOccluderRole, halfSpan?: number) {
       };
     });
     node.userData.roomOcclusionOpacity = 1;
+    let lastOcclusionAt: number | undefined;
     node.onBeforeRender = (_renderer: any, _scene: any, camera: any) => {
       const elements = node.matrixWorld.elements;
       const pressure = occlusionPressure(role, camera, elements[12], elements[14], halfSpan);
       const target = 1 - pressure * (role === 'front-wall' ? 0.98 : 0.94);
       const current = Number(node.userData.roomOcclusionOpacity ?? 1);
-      const next = current + (target - current) * 0.22;
+      // Preserve the established 60-Hz response in wall-clock time, not frame count.
+      // A stalled/cull-returning mesh must not conceal the player for seconds at low FPS.
+      const now = performance.now();
+      const elapsedMs = lastOcclusionAt === undefined ? 1000 / 60 : Math.max(0, Math.min(250, now - lastOcclusionAt));
+      lastOcclusionAt = now;
+      const blend = 1 - Math.pow(0.78, elapsedMs / (1000 / 60));
+      const next = current + (target - current) * blend;
       node.userData.roomOcclusionOpacity = next;
       materials.forEach((material: any) => {
         const baseOpacity = Number(material.userData?.roomBaseOpacity ?? 1);

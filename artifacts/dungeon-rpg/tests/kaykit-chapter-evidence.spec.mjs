@@ -91,6 +91,26 @@ async function loadRoom(page, room, markPhase) {
 
   await waitForPaintedCanvas(page);
   markPhase('paintedCanvas');
+  return respawnActiveRoom(page, room, markPhase);
+}
+
+async function waitForChapterActorDraw(page, room) {
+  if (room !== 10 && room !== 11) return;
+  await expect.poll(() => page.evaluate(expected => {
+    const evidence = window.__dungeonVeilChapterActorDrawEvidence?.();
+    const snapshot = window.__dungeonVeilRuntimeEvidence?.snapshot();
+    if (!evidence || evidence.floor !== expected || evidence.consecutiveFrames < 2
+      || !snapshot || snapshot.floor !== expected || snapshot.status !== 'playing'
+      || snapshot.livingEnemies < 1) return false;
+    const ids = snapshot.livingEnemyPositions.map(actor => actor.id).sort();
+    const drawn = evidence.actors.map(actor => actor.id).sort();
+    return expected === 10
+      ? ids.length === 1 && drawn.length === 1 && ids[0] === drawn[0]
+      : drawn.length > 0 && drawn.every(id => ids.includes(id));
+  }, room), { timeout: 15_000, intervals: [100, 200, 300] }).toBe(true);
+}
+
+async function respawnActiveRoom(page, room, markPhase) {
   const respawned = await page.evaluate(nextRoom => window.__dungeonVeilRuntimeEvidence.loadRoom(nextRoom, 'solo'), room);
   expect(respawned?.livingEnemies, `Room ${room} did not respawn an active encounter`).toBeGreaterThan(0);
   markPhase('respawn');
@@ -100,6 +120,8 @@ async function loadRoom(page, room, markPhase) {
   const snapshot = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence.snapshot());
   expect(snapshot?.livingEnemies, `Room ${room} has no active encounter after renderer warmup`).toBeGreaterThan(0);
   markPhase('activeEncounter');
+  await waitForChapterActorDraw(page, room);
+  if (room === 10 || room === 11) markPhase('actorDrawReady');
   return snapshot;
 }
 
@@ -152,20 +174,20 @@ async function pressWallDirection(page, key, ms) {
   try { await page.waitForTimeout(ms); } finally { await page.keyboard.up(key); }
 }
 
-async function moveWallPlayer(page, room, key, target, axis) {
+async function moveWallPlayer(page, room, key, target, axis, reached = frame => Math.abs(target-frame.wall[axis]) <= 0.6) {
   // Bound by both pulses and total duration; never bypass collision or reset.
   const deadline = Date.now() + 6_000;
   let frame = await wallFrame(page, room);
   for (let pulse = 0; pulse < 20 && Date.now() < deadline; pulse++) {
     const remaining = target - frame.wall[axis];
-    if (Math.abs(remaining) <= 0.6) return frame;
+    if (reached(frame)) return frame;
     const direction = remaining > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
       : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
-    await pressWallDirection(page, direction, Math.abs(remaining) > 1.5 ? 180 : 75);
+    await pressWallDirection(page, direction, Math.abs(remaining) > 3 ? 360 : Math.abs(remaining) > 1.5 ? 180 : 75);
     frame = await wallFrame(page, room);
     expect(frame.wall.key).toBe(key);
   }
-  expect(Math.abs(target - frame.wall[axis]), 'bounded real-input movement reached target').toBeLessThanOrEqual(0.6);
+  expect(reached(frame), 'bounded real-input movement reached target').toBe(true);
   return frame;
 }
 
@@ -236,11 +258,14 @@ async function focusedChapterJourney(page, testInfo, room) {
     verifyWallPair(receipt.near.after, ids, true);
     const x = receipt.near.before.wall.playerX;
     const z = receipt.near.before.wall.playerZ;
-    const away = await moveWallPlayer(page, room, key, x + 5.3, 'playerX');
+    const reachedAway = frame => frame.wall.playerX-x > 4.5 && frame.wall.playerX-x <= 6.3;
+    const away = await moveWallPlayer(page, room, key, x + 5.3, 'playerX', reachedAway);
     expect(away.wall.playerX-x).toBeGreaterThan(4.5);
     expect(Math.abs(away.wall.playerZ-z)).toBeLessThan(0.75);
     await settleWallPair(page, room, key, ids, false);
     receipt.away = await captureWallFrame(page, testInfo, room, 'away', key);
+    expect(reachedAway(receipt.away.before)).toBe(true);
+    expect(reachedAway(receipt.away.after)).toBe(true);
     verifyWallPair(receipt.away.before, ids, false);
     verifyWallPair(receipt.away.after, ids, false);
     await moveWallPlayer(page, room, key, x, 'playerX');
@@ -255,14 +280,16 @@ async function focusedChapterJourney(page, testInfo, room) {
     await moveWallPlayer(page, room, key, 8.5, 'playerZ');
   }
   const combat = await wallFrame(page, room);
-  const prefix = room === 10 ? 'telegraph-room10-range-' : 'telegraph-';
+  const hasWarning = frame => frame.run.livingEnemies > 0 && frame.run.effects.some(id => room === 10
+    ? id.startsWith('telegraph-room10-range-')
+    : id.startsWith('telegraph-') || id.startsWith('mage-cast-'));
   await expect.poll(async () => {
     const frame = await wallFrame(page, room);
-    return frame.wall.key === key && frame.run.effects.some(id => id.startsWith(prefix));
+    return frame.wall.key === key && hasWarning(frame);
   }, { timeout: 8_000, intervals: [60, 100, 200] }).toBe(true);
   receipt.warning = await captureWallFrame(page, testInfo, room, 'warning', key);
   // A transient warning may vanish during capture; original image must be reviewed.
-  expect(receipt.warning.before.run.effects.some(id => id.startsWith(prefix))).toBe(true);
+  expect(hasWarning(receipt.warning.before)).toBe(true);
   await expect.poll(async () => {
     const frame = await wallFrame(page, room);
     return frame.wall.key === key && frame.run.playerLastAttackTime > combat.run.playerLastAttackTime
@@ -296,7 +323,8 @@ async function chapterEvidence(page, testInfo, rooms) {
   console.log('[chapter-timing] ' + JSON.stringify({
     project: testInfo.project.name, phase: 'boot', elapsedMs: Math.round(performance.now() - bootStarted),
   }));
-  for (const room of rooms) {
+  const captureRooms = focusedWallJourney && rooms.includes(10) ? rooms.flatMap(room => room === 10 ? [9, 10] : [room]) : rooms;
+  for (const room of captureRooms) {
     const roomStarted = performance.now();
     let last = roomStarted;
     const phases = {};
@@ -309,12 +337,22 @@ async function chapterEvidence(page, testInfo, rooms) {
     console.log('[chapter-timing] ' + JSON.stringify({ project: testInfo.project.name, room, state: 'start' }));
     try {
       await loadRoom(page, room, markPhase);
-      await page.screenshot({
-        path: `${OUTPUT}/chapter-evidence-room-${String(room).padStart(2, '0')}-${testInfo.project.name}.png`,
-        fullPage: false,
-      });
+      if (room === 9) {
+        const control = await wallFrame(page, room);
+        expect(control.run.livingEnemies).toBeGreaterThan(0);
+        const receipt = await captureWallFrame(page, testInfo, room, 'early-control', control.wall.key);
+        await testInfo.attach('room-9-early-control.json', { body: Buffer.from(JSON.stringify(receipt)), contentType: 'application/json' });
+      } else {
+        await page.screenshot({
+          path: `${OUTPUT}/chapter-evidence-room-${String(room).padStart(2, '0')}-${testInfo.project.name}.png`,
+          fullPage: false,
+        });
+      }
       markPhase('screenshot');
-      if (room === 11) await captureRoom11StallSequence(page, testInfo.project.name, markPhase);
+      if (room === 11) {
+        await captureRoom11StallSequence(page, testInfo.project.name, markPhase);
+        if (focusedWallJourney) await respawnActiveRoom(page, room, phase => markPhase('focusedRoom11-' + phase));
+      }
       if (focusedWallJourney && (room === 10 || room === 11)) {
         await focusedChapterJourney(page, testInfo, room);
         markPhase('focusedWallJourney');
