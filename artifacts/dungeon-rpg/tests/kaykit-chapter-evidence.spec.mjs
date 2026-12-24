@@ -192,6 +192,50 @@ async function moveWallPlayer(page, room, key, target, axis, reached = frame => 
   return frame;
 }
 
+// Room10's clear central approach corridor is x[-4,4], z[2.5,13].
+// Authored coffins/graves/colliders sit beyond x±6.4 or behind z=-4.8.
+// Return only a real direction toward a reachable live boss-center coordinate.
+function chooseBossApproachInput(frame, boss) {
+  const x = Math.max(-4, Math.min(4, (boss.x + 37 - 16 - 444) / 40));
+  const z = Math.max(2.5, Math.min(13, (boss.y + 37 - 16 - 604) / 40));
+  const dx = x - frame.wall.playerX, dz = z - frame.wall.playerZ;
+  const axis = Math.abs(dx) >= Math.abs(dz) ? 'playerX' : 'playerZ';
+  const remaining = axis === 'playerX' ? dx : dz;
+  if (Math.abs(remaining) <= 0.275) return null;
+  const direction = remaining > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
+    : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
+  return { direction, duration: Math.abs(remaining) > 3 ? 360 : Math.abs(remaining) > 1.5 ? 180 : 75 };
+}
+
+async function approachLiveRoom10Boss(page, room, key, initial, currentBoss, reached) {
+  // One bounded optional approach. Keep the existing movement helper and
+  // near/away/return proof unchanged, with no reset or collision bypass.
+  const deadline = Date.now() + 6_000;
+  let frame = initial;
+  const verifyCorridor = sample => {
+    expect(sample.wall.key).toBe(key);
+    expect(sample.wall.playerX).toBeGreaterThanOrEqual(-4 - 1e-6);
+    expect(sample.wall.playerX).toBeLessThanOrEqual(4 + 1e-6);
+    expect(sample.wall.playerZ).toBeGreaterThanOrEqual(2.5 - 1e-6);
+    expect(sample.wall.playerZ).toBeLessThanOrEqual(13 + 1e-6);
+  };
+  for (let pulse = 0; pulse < 20 && Date.now() < deadline; pulse++) {
+    verifyCorridor(frame);
+    if (reached(frame)) return frame;
+    const input = chooseBossApproachInput(frame, currentBoss(frame));
+    expect(input, 'clear lane cannot close boss range by another 0.55 step').toBeTruthy();
+    const available = deadline - Date.now();
+    if (available < 75) break;
+    await pressWallDirection(page, input.direction, Math.min(input.duration, available));
+    frame = await wallFrame(page, room);
+    verifyCorridor(frame);
+  }
+  verifyCorridor(frame);
+  expect(Date.now(), 'bounded live boss approach deadline').toBeLessThanOrEqual(deadline);
+  expect(reached(frame), 'bounded live boss approach reached actual attack range or warning').toBe(true);
+  return frame;
+}
+
 async function captureWallFrame(page, testInfo, room, phase, key) {
   const before = await wallFrame(page, room);
   expect(before.wall.key).toBe(key);
@@ -281,7 +325,7 @@ async function focusedChapterJourney(page, testInfo, room) {
     // The Room10 boss range is 72 game units. At low FPS the boss may
     // still be too far from the original approach, and at higher FPS it
     // may already be behind the player. Follow the actual live boss center
-    // along the proven clear central Z lane with bounded trusted inputs.
+    // within the proven clear central corridor with bounded trusted inputs.
     expect(baseline.run.livingEnemies).toBe(1);
     expect(bossId).toBeTruthy();
     const currentBoss = frame => {
@@ -302,17 +346,11 @@ async function focusedChapterJourney(page, testInfo, room) {
       currentBoss(frame);
       return frame.run.effects.some(id => matchesWarning(id));
     };
-    const towardBossZ = frame => {
-      const boss = currentBoss(frame);
-      // For Room10's 24x32 map, player top-left Y = 604 + 40*wallZ.
-      const target = Math.max(2.5, Math.min(13, (boss.y + 37 - 16 - 604) / 40));
-      expect(Math.abs(target-frame.wall.playerZ), 'central lane cannot close boss range by another 0.55 step').toBeGreaterThan(0.275);
-      return target;
-    };
     receipt.approachInitial = await moveWallPlayer(page, room, key, 7.5, 'playerZ');
     receipt.approach = inBossRange(receipt.approachInitial) || hasCurrentBossWarning(receipt.approachInitial)
       ? receipt.approachInitial
-      : await moveWallPlayer(page, room, key, towardBossZ, 'playerZ', frame => inBossRange(frame) || hasCurrentBossWarning(frame));
+      : await approachLiveRoom10Boss(page, room, key, receipt.approachInitial, currentBoss,
+        frame => inBossRange(frame) || hasCurrentBossWarning(frame));
     expect(inBossRange(receipt.approach) || hasCurrentBossWarning(receipt.approach)).toBe(true);
 
   } else {
@@ -320,7 +358,7 @@ async function focusedChapterJourney(page, testInfo, room) {
     await moveWallPlayer(page, room, key, baseline.wall.playerX + 2.5, 'playerX');
     await moveWallPlayer(page, room, key, 8.5, 'playerZ');
   }
-  const combat = await wallFrame(page, room);
+  const combat = room === 10 ? receipt.approach : await wallFrame(page, room);
 
   // Wait once for a current submitted render containing the actual warning.
   // Never poll state and then separately capture an already expired warning.
