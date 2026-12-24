@@ -1,3 +1,4 @@
+import { registerChapterActorBody } from './chapterActorDrawEvidence';
 import type { Enemy, EnemyType } from '../game/entities';
 import { bossAttackContract } from '../game/bossAttackTelegraphs';
 import { findKayKitModels, loadKayKitManifest, modelUrl } from './kaykitManifest3D';
@@ -378,6 +379,7 @@ function fallbackResolveAt(enemy: Enemy, role: EnemyRole, room: number) {
 }
 
 export async function createKayKitEnemyVisual(THREE: any, enemy: Enemy): Promise<KayKitEnemyVisual | null> {
+  const chapterActor = { id: enemy.id, spawnTime: enemy.spawnTime };
   const [library, skeletonUtils] = await Promise.all([
     loadLibrary(),
     import(/* @vite-ignore */ SKELETON_UTILS_URL) as any,
@@ -405,6 +407,7 @@ export async function createKayKitEnemyVisual(THREE: any, enemy: Enemy): Promise
   prepareModel(scene);
   centerSceneOnRoot(THREE, scene);
   root.add(scene);
+  registerChapterActorBody(scene, chapterActor);
 
   const shadowRadius = enemy.enemyType === 'boss' ? 0.92 : enemy.enemyType === 'spider' ? 0.68 : enemy.enemyType === 'vampire' ? 0.52 : 0.48;
   const shadow = new THREE.Mesh(

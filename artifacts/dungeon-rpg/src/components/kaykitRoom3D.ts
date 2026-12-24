@@ -1,5 +1,6 @@
 import { isBossRoom } from '../game/chapterRun';
 import { roomBibleSpec, type RoomBibleSpec } from '../game/roomBible';
+import { paintRoomPilotFloor, paintRoomPilotWall } from './roomAtmospherePilot3D';
 import { RUN_CAMERA } from './RunCameraRig';
 
 const GLTF_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js';
@@ -92,25 +93,31 @@ function materialList(node: any) {
   return Array.isArray(node.material) ? node.material : [node.material];
 }
 
-function occlusionPressure(role: RoomOccluderRole, camera: any, worldX: number, worldZ: number) {
+function occlusionPressure(role: RoomOccluderRole, camera: any, worldX: number, worldZ: number, halfSpan?: number) {
   if (role === 'back-wall') return 0;
   const playerX = Number(camera.userData?.dungeonPlayerX ?? camera.position.x);
   const playerZ = Number(camera.userData?.dungeonPlayerZ ?? camera.position.z - RUN_CAMERA.distance);
+  const distance = role === 'front-wall' ? Math.abs(worldX - playerX) : Math.abs(worldZ - playerZ);
+  // Straight wall meshes overlap (4 scene units wide, 2-unit spacing).
+  // Fade the whole actual tagged footprint, including a small margin, then
+  // smoothly restore it. Keep asymmetric corner meshes on their prior falloff.
+  const blend = halfSpan === undefined
+    ? clamp01(1 - distance / (role === 'front-wall' ? 2.15 : 2.3))
+    : clamp01(1 - Math.max(0, distance - (halfSpan + .15)));
+  const localSegment = halfSpan === undefined ? blend : blend * blend * (3 - 2 * blend);
 
   if (role === 'front-wall') {
     const nearFront = clamp01((playerZ - 3.8) / 5.2);
-    const localSegment = clamp01(1 - Math.abs(worldX - playerX) / 2.15);
     return nearFront * localSegment;
   }
 
   const sameSide = Math.sign(worldX || 1) === Math.sign(playerX || 1);
   if (!sameSide) return 0;
   const nearSide = clamp01((Math.abs(playerX) - 4.7) / 3.0);
-  const localSegment = clamp01(1 - Math.abs(worldZ - playerZ) / 2.3);
   return nearSide * localSegment;
 }
 
-function tagOccluder(object: any, role?: RoomOccluderRole) {
+function tagOccluder(object: any, role?: RoomOccluderRole, halfSpan?: number) {
   if (!role) return;
   object.userData = { ...(object.userData ?? {}), roomOccluder: role };
   object.traverse((node: any) => {
@@ -128,12 +135,19 @@ function tagOccluder(object: any, role?: RoomOccluderRole) {
       };
     });
     node.userData.roomOcclusionOpacity = 1;
+    let lastOcclusionAt: number | undefined;
     node.onBeforeRender = (_renderer: any, _scene: any, camera: any) => {
       const elements = node.matrixWorld.elements;
-      const pressure = occlusionPressure(role, camera, elements[12], elements[14]);
+      const pressure = occlusionPressure(role, camera, elements[12], elements[14], halfSpan);
       const target = 1 - pressure * (role === 'front-wall' ? 0.98 : 0.94);
       const current = Number(node.userData.roomOcclusionOpacity ?? 1);
-      const next = current + (target - current) * 0.22;
+      // Preserve the established 60-Hz response in wall-clock time, not frame count.
+      // A stalled/cull-returning mesh must not conceal the player for seconds at low FPS.
+      const now = performance.now();
+      const elapsedMs = lastOcclusionAt === undefined ? 1000 / 60 : Math.max(0, Math.min(250, now - lastOcclusionAt));
+      lastOcclusionAt = now;
+      const blend = 1 - Math.pow(0.78, elapsedMs / (1000 / 60));
+      const next = current + (target - current) * blend;
       node.userData.roomOcclusionOpacity = next;
       materials.forEach((material: any) => {
         const baseOpacity = Number(material.userData?.roomBaseOpacity ?? 1);
@@ -157,13 +171,15 @@ function addObject(
   scale = 1,
   occluderRole?: RoomOccluderRole,
   verticalScale = scale,
+  occluderHalfSpan?: number,
 ) {
   if (!prototype) return null;
   const object = prototype.clone(true);
   object.position.set(x, y, z);
   object.rotation.y = rotation;
   object.scale.set(scale, verticalScale, scale);
-  tagOccluder(object, occluderRole);
+  tagOccluder(object, occluderRole, occluderHalfSpan);
+  if (occluderRole && (group.userData.roomBible?.room === 10 || group.userData.roomBible?.room === 11)) paintRoomPilotWall(object, group.userData.roomBible.room);
   group.add(object);
   return object;
 }
@@ -268,7 +284,8 @@ export function buildKayKitDungeonRoom(THREE: any, room: number, mapWidth: numbe
       for (let x = -mapWidth / 2 + floorStep / 2; x < mapWidth / 2; x += floorStep) {
         const broken = !outdoor && !cleanFloorRoom && spec.shell !== 'intact' && loaded.floorBroken && (tileIndex + room * 3) % (spec.shell === 'veil' ? 3 : 6) === 0;
         const floorModel = outdoor ? (loaded.floorDirt ?? loaded.floor) : broken ? loaded.floorBroken : loaded.floor;
-        addObject(root, floorModel, x, 0, z, (tileIndex + room) % 2 ? Math.PI / 2 : 0);
+        const tile = addObject(root, floorModel, x, 0, z, (tileIndex + room) % 2 ? Math.PI / 2 : 0);
+        if (room === 10 || room === 11) paintRoomPilotFloor(root, tile, room);
         tileIndex += 1;
       }
     }
@@ -283,11 +300,11 @@ export function buildKayKitDungeonRoom(THREE: any, room: number, mapWidth: numbe
     if (!outdoor) {
       for (let x = left + wallStep; x < right - wallStep; x += wallStep) {
         addObject(root, wallFor(spec, wallIndex++, loaded), x, 0, top, 0, 1, 'back-wall');
-        addObject(root, wallFor(spec, wallIndex++, loaded), x, 0, bottom, Math.PI, 1, 'front-wall');
+        addObject(root, wallFor(spec, wallIndex++, loaded), x, 0, bottom, Math.PI, 1, 'front-wall', 1, 2);
       }
       for (let z = top + wallStep; z < bottom - wallStep; z += wallStep) {
-        addObject(root, wallFor(spec, wallIndex++, loaded), left, 0, z, Math.PI / 2, 1, 'side-wall');
-        addObject(root, wallFor(spec, wallIndex++, loaded), right, 0, z, -Math.PI / 2, 1, 'side-wall');
+        addObject(root, wallFor(spec, wallIndex++, loaded), left, 0, z, Math.PI / 2, 1, 'side-wall', 1, 2);
+        addObject(root, wallFor(spec, wallIndex++, loaded), right, 0, z, -Math.PI / 2, 1, 'side-wall', 1, 2);
       }
 
       addObject(root, loaded.corner, left, 0, top, Math.PI / 2, 1, 'back-wall');
@@ -298,7 +315,8 @@ export function buildKayKitDungeonRoom(THREE: any, room: number, mapWidth: numbe
       const columnXs = spec.shell === 'monumental' || spec.shell === 'veil' ? [-8, -4, 4, 8] : [-6, 6];
       for (const x of columnXs) {
         addObject(root, loaded.wallColumn, x, 0, top, 0, spec.shell === 'veil' ? 1.18 : 1, 'back-wall');
-        addObject(root, loaded.wallColumn, x, 0, bottom, Math.PI, spec.shell === 'veil' ? 1.18 : 1, 'front-wall');
+        const frontColumnScale = spec.shell === 'veil' ? 1.18 : 1;
+        addObject(root, loaded.wallColumn, x, 0, bottom, Math.PI, frontColumnScale, 'front-wall', frontColumnScale, 2 * frontColumnScale);
       }
 
       const torchCount = spec.phase === 'inhabited-mine' ? 4 : spec.phase === 'abandoned-quarters' ? 2 : spec.phase === 'ancient-ruins' ? 3 : 1;

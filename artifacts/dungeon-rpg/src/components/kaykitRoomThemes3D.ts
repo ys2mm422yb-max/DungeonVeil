@@ -2,6 +2,7 @@ import {
   buildKayKitRoomTheme as buildBaseKayKitRoomTheme,
   preloadKayKitRoomTheme as preloadBaseKayKitRoomTheme,
 } from './kaykitRoomThemesBase3D';
+import { buildRoomAtmospherePilot } from './roomAtmospherePilot3D';
 import { buildEarlyVeilRoomAtmosphere } from './earlyVeilRoomAtmosphere3D';
 import { buildRoomOneGrandEntrance } from './roomOneGrandEntrance3D';
 import { buildRoomTwoCommandWatch } from './roomTwoCommandWatch3D';
@@ -202,6 +203,8 @@ export function buildKayKitRoomTheme(THREE: any, room: number) {
 
   const earlyVeilAtmosphere = buildEarlyVeilRoomAtmosphere(THREE, root, room);
   if (earlyVeilAtmosphere) additions.push(earlyVeilAtmosphere);
+  const atmospherePilot = buildRoomAtmospherePilot(THREE, root, room);
+  if (atmospherePilot) additions.push(atmospherePilot);
   if (room === 1) additions.push(buildRoomOneGrandEntrance(THREE));
   if (room === 2) additions.push(buildRoomTwoCommandWatch(THREE));
   if (room >= 11 && room <= 20) additions.push(buildAncientVeilRoomTheme(THREE, room));

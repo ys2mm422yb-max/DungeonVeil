@@ -146,7 +146,7 @@ export const GameOverScreen = forwardRef<GameOverScreenHandle, Props>(function G
       frame = window.requestAnimationFrame(watchDeadline);
     };
 
-    const remaining = Math.max(0, deadline - performance.now());
+    const remaining = Math.min(DEATH_BEAT_MS, Math.max(0, deadline - performance.now()));
 
     // Start the player-visible transition synchronously at the authoritative boundary.
     // Opacity and backdrop effects continue on the browser animation timeline even when a

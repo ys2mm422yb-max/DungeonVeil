@@ -13,6 +13,9 @@ import { loadKayKitManifest } from './kaykitManifest3D';
 import { loadMetaProgression } from '../game/metaStoreV4';
 import { resolveEquippedPlayerBody } from '../game/equippedPlayerBody';
 import { currentSoloRestartRevision, runRoomPaintKey, setRunPortraitPresentationPending } from '../game/runPortraitPresentation';
+import { collectRoomWallEvidence, installRoomWallEvidence } from './roomWallEvidence';
+import { installChapterActorDrawEvidence } from './chapterActorDrawEvidence';
+import { installChapterWarningFrameEvidence } from './chapterWarningFrameEvidence';
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
 const GLTF_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js';
@@ -134,6 +137,57 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
 
     const mapX = (state: GameState, value: number) => value / TILE - state.map.width / 2 + 0.5;
     const mapZ = (state: GameState, value: number) => value / TILE - state.map.height / 2 + 0.5;
+
+    // QA-only, read-only snapshot of the current committed room's wall materials.
+    const unbindRoomWallEvidence = installRoomWallEvidence(() => {
+      const state = stateRef.current;
+      const key = runRoomPaintKey(state);
+      const lifecycle = document.documentElement.dataset;
+      return collectRoomWallEvidence({
+        floor: state.floor, key, expected: host.dataset.roomPaintExpectedKey,
+        ready: host.dataset.roomPaintReadyKey, activeKey: lastRoomKey,
+        pending: Boolean(pendingRoomKey || roomPaintRoot), disposed,
+        attached: Boolean(host.isConnected && roomRoot && roomRoot.parent === scene
+          && renderer && !renderer.getContext().isContextLost()),
+        portrait: lifecycle.dungeonVeilOrientation !== 'blocked'
+          && !renderer?.domElement?.dataset?.runFrameOrientation,
+        lifecycleReady: lifecycle.dungeonVeilRoomBuildState === 'ready'
+          && Number(lifecycle.dungeonVeilRoomBuildFloor) === state.floor,
+        playing: state.status === 'playing' && lifecycle.dungeonVeilRunMode === 'solo',
+        playerX: Number(camera?.userData?.dungeonPlayerX),
+        playerZ: Number(camera?.userData?.dungeonPlayerZ),
+        room: roomRoot?.userData?.room,
+      });
+    });
+
+    const readChapterActorLive = () => {
+      const state = stateRef.current;
+      const key = runRoomPaintKey(state);
+      const lifecycle = document.documentElement.dataset;
+      if (disposed || ![10, 11].includes(state.floor) || state.status !== 'playing'
+        || lifecycle.dungeonVeilRunMode !== 'solo' || lifecycle.dungeonVeilOrientation === 'blocked'
+        || lifecycle.dungeonVeilRoomBuildState !== 'ready'
+        || Number(lifecycle.dungeonVeilRoomBuildFloor) !== state.floor
+        || pendingRoomKey || roomPaintRoot || lastRoomKey !== key
+        || host.dataset.roomPaintExpectedKey !== key || host.dataset.roomPaintReadyKey !== key
+        || !host.isConnected || !roomRoot || roomRoot.parent !== scene
+        || !renderer || !camera || renderer.getContext().isContextLost()
+        || renderer.domElement?.dataset?.runFrameOrientation) return null;
+      return { floor: state.floor, key, camera, scene, actors: state.enemies
+        .filter(enemy => !enemy.isDead && enemy.state !== 'dead' && enemy.hp > 0)
+        .map(enemy => ({ id: enemy.id, spawnTime: enemy.spawnTime, enemyType: enemy.enemyType })) };
+    };
+    const chapterActorDrawEvidence = installChapterActorDrawEvidence(readChapterActorLive);
+    const chapterWarningFrameEvidence = installChapterWarningFrameEvidence(() => {
+      const live = readChapterActorLive();
+      if (!live) return null;
+      const state = stateRef.current;
+      return { floor: live.floor, key: live.key, generation: roomGeneration, camera, scene, actors: live.actors,
+        run: { floor: state.floor, status: state.status, livingEnemies: live.actors.length,
+          livingEnemyIds: live.actors.map(actor => actor.id), playerLastAttackTime: state.player.lastAttackTime,
+          playerX: state.player.x, playerY: state.player.y, hp: state.player.hp,
+          effects: state.effects.map(effect => effect.id) } };
+    });
 
     const clearRoomPaintState = (key?: string) => {
       if (!key || host.dataset.roomPaintExpectedKey === key) delete host.dataset.roomPaintExpectedKey;
@@ -1221,7 +1275,12 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         updateRunCamera(camera, cameraGoal, playerX, playerZ, state.roomClearReady);
       }
       for (const lane of boneLaneVisuals.values()) lane.userData.attackCue.quaternion.copy(camera.quaternion);
+      chapterActorDrawEvidence?.prepare(enemyVisuals);
+      chapterWarningFrameEvidence?.prepare(circleVisuals, boneLaneVisuals);
       renderer.render(scene, camera);
+      chapterActorDrawEvidence?.finish(!renderer.getContext().isContextLost());
+      chapterWarningFrameEvidence?.finish(renderer.domElement, !renderer.getContext().isContextLost(),
+        () => chapterActorDrawEvidence?.sample() ?? null);
       // A lost context may return from render without painting anything. Keep
       // both the orientation hold and room-ready provenance intact in that case.
       if (renderer.getContext().isContextLost()) {
@@ -1369,6 +1428,9 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     boot().catch(error => console.error('KayKit run renderer failed', error));
     return () => {
       disposed = true;
+      unbindRoomWallEvidence();
+      chapterWarningFrameEvidence?.dispose();
+      chapterActorDrawEvidence?.dispose();
       delete host.dataset.runRendererReady;
       roomGeneration += 1;
       clearRoomPaintState();
