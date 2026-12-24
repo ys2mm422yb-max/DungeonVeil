@@ -192,6 +192,56 @@ async function moveWallPlayer(page, room, key, target, axis, reached = frame => 
   return frame;
 }
 
+// Away proof uses one real held key with browser-side sampling. Six separate
+// host pulse roundtrips exhausted the tablet's six-second budget at +4.4.
+async function moveWallAway(page, room, key, x, z) {
+  const deadline = Date.now() + 6_000;
+  let observed;
+  const initial = await page.evaluate(({ floor, key, x, z }) => {
+    const wall = window.__dungeonVeilWallEvidence?.();
+    const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+    const host = document.querySelector('[data-testid="run-three-host"]');
+    return !!wall && !!run && wall.floor === floor && run.floor === floor &&
+      run.status === 'playing' && wall.key === key &&
+      host?.dataset.roomPaintExpectedKey === key && host?.dataset.roomPaintReadyKey === key &&
+      Math.abs(wall.playerX-x) <= 0.6 && Math.abs(wall.playerZ-z) < 0.75;
+  }, { floor: room, key, x, z });
+  expect(initial, 'current near wall position before held input').toBe(true);
+  expect(Date.now(), 'bounded wall-away input deadline').toBeLessThan(deadline);
+  try {
+    await page.keyboard.down('ArrowRight');
+    const available = deadline - Date.now();
+    expect(available, 'bounded wall-away input deadline').toBeGreaterThan(0);
+    observed = await page.waitForFunction(({ floor, key, x, z }) => {
+      const wall = window.__dungeonVeilWallEvidence?.();
+      const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+      const host = document.querySelector('[data-testid="run-three-host"]');
+      if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
+        run.status !== 'playing' || wall.key !== key ||
+        host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
+        !Number.isFinite(wall.playerX) || !Number.isFinite(wall.playerZ) ||
+        Math.abs(wall.playerZ-z) >= 0.75 || wall.playerX-x > 6.3 ||
+        wall.playerX-x < -0.6) return 'invalid';
+      return wall.playerX-x > 4.5 ? 'reached' : false;
+    }, { floor: room, key, x, z }, { polling: 'raf', timeout: available });
+  } finally {
+    await page.keyboard.up('ArrowRight');
+  }
+  try {
+    expect(Date.now(), 'bounded wall-away input deadline').toBeLessThanOrEqual(deadline);
+    expect(await observed.jsonValue(), 'bounded real-input movement reached target').toBe('reached');
+  } finally {
+    await observed.dispose();
+  }
+  const frame = await wallFrame(page, room);
+  expect(frame.wall.key).toBe(key);
+  expect(frame.wall.playerX-x).toBeGreaterThan(4.5);
+  expect(frame.wall.playerX-x).toBeLessThanOrEqual(6.3);
+  expect(Math.abs(frame.wall.playerZ-z)).toBeLessThan(0.75);
+  expect(Date.now(), 'bounded wall-away proof deadline').toBeLessThanOrEqual(deadline);
+  return frame;
+}
+
 // Room10's clear central approach corridor is x[-4,4], z[2.5,13].
 // Authored coffins/graves/colliders sit beyond x±6.4 or behind z=-4.8.
 // Return only a real direction toward a reachable live boss-center coordinate.
@@ -308,7 +358,7 @@ async function focusedChapterJourney(page, testInfo, room) {
     const x = receipt.near.before.wall.playerX;
     const z = receipt.near.before.wall.playerZ;
     const reachedAway = frame => frame.wall.playerX-x > 4.5 && frame.wall.playerX-x <= 6.3;
-    const away = await moveWallPlayer(page, room, key, x + 5.3, 'playerX', reachedAway);
+    const away = await moveWallAway(page, room, key, x, z);
     expect(away.wall.playerX-x).toBeGreaterThan(4.5);
     expect(Math.abs(away.wall.playerZ-z)).toBeLessThan(0.75);
     await settleWallPair(page, room, key, ids, false);
