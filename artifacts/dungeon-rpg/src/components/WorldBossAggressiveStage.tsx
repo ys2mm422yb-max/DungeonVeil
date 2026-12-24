@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import type { GameEngine } from '../game/runEngine';
 import { WorldBossPerspectiveStage } from './WorldBossPerspectiveStage';
+import { bindWorldBossOrientationClock, createWorldBossOrientationClock } from '../game/worldBossOrientationClock';
 
 type Props = {
   engineRef: React.RefObject<GameEngine | null>;
@@ -41,6 +42,7 @@ const SLAM_WINDUP_MS = 620;
 const SLAM_RANGE = 205;
 
 export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Props) {
+  const combatClockRef = useRef(createWorldBossOrientationClock());
   const releasedAtRef = useRef(0);
   const frameRef = useRef(0);
   const nextAttackAtRef = useRef(0);
@@ -50,7 +52,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
   const lastAttackRef = useRef<AttackKind>('slam');
 
   const handleReady = useCallback(() => {
-    const now = performance.now();
+    const now = combatClockRef.current.sample(performance.now()).now;
     releasedAtRef.current = now + RELEASE_DELAY_MS;
     nextAttackAtRef.current = now + 1350;
     onReady();
@@ -58,6 +60,9 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
 
   useEffect(() => {
     let disposed = false;
+    const combatClock = createWorldBossOrientationClock();
+    combatClockRef.current = combatClock;
+    const unbindOrientation = bindWorldBossOrientationClock(combatClock);
 
     const applyHit = (engine: GameEngine, boss: any, now: number, multiplier: number, id: string, color: string, scale: number) => {
       const player = engine.state.player;
@@ -107,7 +112,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
       });
     };
 
-    const releaseAttack = (engine: GameEngine, boss: any, now: number, pending: PendingAttack, bossX: number, bossY: number, playerX: number, playerY: number) => {
+    const releaseAttack = (engine: GameEngine, boss: any, now: number, wallNow: number, pending: PendingAttack, bossX: number, bossY: number, playerX: number, playerY: number) => {
       const dx = playerX - bossX;
       const dy = playerY - bossY;
       const distance = Math.max(1, Math.hypot(dx, dy));
@@ -148,7 +153,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
           element: 'fire',
           fromEnemyId: boss.id,
         });
-        if (distance <= CLAW_RANGE && dot >= CLAW_ARC_DOT) applyHit(engine, boss, now, 1.08, 'hit-claw', '#ffb04a', 1.34);
+        if (distance <= CLAW_RANGE && dot >= CLAW_ARC_DOT) applyHit(engine, boss, wallNow, 1.08, 'hit-claw', '#ffb04a', 1.34);
         nextAttackAtRef.current = now + ATTACK_GAP_MS;
       } else {
         engine.state.effects.push({
@@ -164,17 +169,23 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
           element: 'fire',
           fromEnemyId: boss.id,
         });
-        if (distance <= SLAM_RANGE) applyHit(engine, boss, now, 0.82, 'hit-slam', '#e44825', 1.42);
+        if (distance <= SLAM_RANGE) applyHit(engine, boss, wallNow, 0.82, 'hit-slam', '#e44825', 1.42);
         nextAttackAtRef.current = now + 1420;
       }
       lastAttackRef.current = pending.kind;
-      boss.lastAttackTime = now;
+      boss.lastAttackTime = wallNow;
       boss.state = 'chase';
       pendingRef.current = null;
     };
 
-    const enforceBossPressure = (now: number) => {
+    const enforceBossPressure = (wallNow: number) => {
       if (disposed) return;
+      const combatTime = combatClock.sample(wallNow);
+      if (combatTime.blocked) {
+        frameRef.current = requestAnimationFrame(enforceBossPressure);
+        return;
+      }
+      const now = combatTime.now;
       const engine = engineRef.current;
       const boss = engine?.state.enemies.find(enemy => enemy.enemyType === 'boss' && enemy.hp > 0);
 
@@ -194,7 +205,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
         startAttack(engine, boss, now, distance, angle, playerCenterX, playerCenterY);
 
         const pending = pendingRef.current;
-        if (pending && now >= pending.releaseAt) releaseAttack(engine, boss, now, pending, bossCenterX, bossCenterY, playerCenterX, playerCenterY);
+        if (pending && now >= pending.releaseAt) releaseAttack(engine, boss, now, wallNow, pending, bossCenterX, bossCenterY, playerCenterX, playerCenterY);
 
         const active = activeBreathRef.current;
         if (active) {
@@ -204,8 +215,8 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
             const progress = Math.max(0, Math.min(1, effect.lifeTime / Math.max(1, effect.maxLifeTime)));
             const projectileX = active.originX + Math.cos(active.angle) * active.maxRadius * progress;
             const projectileY = active.originY + Math.sin(active.angle) * active.maxRadius * progress;
-            if (now >= player.invincibleUntil && Math.hypot(projectileX - playerCenterX, projectileY - playerCenterY) <= BREATH_HIT_RADIUS) {
-              applyHit(engine, boss, now, 0.96, 'hit-breath', '#ff6a2b', 1.38);
+            if (wallNow >= player.invincibleUntil && Math.hypot(projectileX - playerCenterX, projectileY - playerCenterY) <= BREATH_HIT_RADIUS) {
+              applyHit(engine, boss, wallNow, 0.96, 'hit-breath', '#ff6a2b', 1.38);
               effect.lifeTime = effect.maxLifeTime;
               activeBreathRef.current = null;
             }
@@ -220,6 +231,7 @@ export function WorldBossAggressiveStage({ engineRef, onReady, onLoadError }: Pr
     return () => {
       disposed = true;
       cancelAnimationFrame(frameRef.current);
+      unbindOrientation();
       pendingRef.current = null;
       activeBreathRef.current = null;
     };
