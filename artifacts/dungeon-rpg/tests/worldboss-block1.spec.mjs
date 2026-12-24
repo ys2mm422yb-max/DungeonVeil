@@ -362,6 +362,8 @@ async function beginWorldBossOrientation(page, testInfo, traffic) {
       return {
         at: performance.now(), sameMount: battle === node, orientation: document.documentElement.dataset.dungeonVeilOrientation,
         inert: document.getElementById('root')?.inert === true,
+        roomBuildState: document.documentElement.dataset.dungeonVeilRoomBuildState ?? null,
+        roomBuildFloor: document.documentElement.dataset.dungeonVeilRoomBuildFloor ?? null,
         blockerVisible: !!block && getComputedStyle(block).display !== 'none' && block.getBoundingClientRect().width > 0,
         seconds: timer ? Number(timer.slice(0, -1)) : null,
         probe: window.__dungeonVeilWorldBossMovementProbe?.snapshot(),
@@ -389,6 +391,10 @@ async function beginWorldBossOrientation(page, testInfo, traffic) {
   const snapshot = () => page.evaluate(() => window.__worldBossOrientationSnapshot());
   const twoFrames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const active = state => {
+    // This fresh WorldBoss route never owns a dungeon room. The global
+    // blocker must not create a Room 0 preparing marker at any sample.
+    expect(state.roomBuildState ?? '').toBe('');
+    expect(state.roomBuildFloor ?? '').toBe('');
     expect(state.sameMount).toBe(true);
     expect(state.probe?.status).toBe('playing');
     expect(state.probe?.hp).toBeGreaterThan(0);
