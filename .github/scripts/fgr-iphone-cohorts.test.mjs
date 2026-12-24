@@ -99,3 +99,53 @@ test('actual workflow static ownership and stock fresh fallback, valid reuse nev
  for(const line of stock.split('\n').filter(l=>l.includes('if:')&&l.includes('phone-route')))assert(line.includes("(needs.static-regression.outputs.iphone-route != 'true' || matrix.project != 'iphone-webkit')"));
  assert(stock.includes('stock iPhone inactive for pilot'));assert(stock.includes("!(steps.commit-reuse.outcome == 'success' && steps.commit-reuse.outputs.reuse == 'accepted')"));
 });
+
+// Optional Hunt registration: exact source, catalog and profile contract.
+{
+
+const title = 'Solo hunt resume and daily wallet receipt remain one-time';
+const file = 'solo-equipment-resume.spec.mjs';
+const declaration = `test(${JSON.stringify(title)},async()=>{});`;
+const profiles = ['android-tablet-chromium','ipad-portrait-webkit','android-chromium','iphone-webkit'];
+
+for (const project of profiles) {
+  test(`Hunt registration is exact and profile-scoped: ${project}`, async () => {
+    const prior = process.env.BROWSER_PROJECT;
+    process.env.BROWSER_PROJECT = project;
+    let m;
+    try {
+      m = await import('./fgr-tablet-cohorts.mjs?hunt-profile='+project);
+    } finally {
+      if (prior === undefined) delete process.env.BROWSER_PROJECT;
+      else process.env.BROWSER_PROJECT = prior;
+    }
+    const {requiresSoloHuntCase,assertHuntCatalog,registeredHuntSkip,enumerate,B} = m;
+    assert.equal(requiresSoloHuntCase('test("other",async()=>{});'), false);
+    assert.equal(requiresSoloHuntCase(declaration), true);
+    assert.throws(() => requiresSoloHuntCase(declaration+'\n'+declaration));
+    assert.equal(requiresSoloHuntCase(declaration.replace(title,title+' extra')), false);
+    const row = {file,title,group:'B'};
+    assertHuntCatalog([],false);
+    assertHuntCatalog([row],true);
+    for (const [rows, expected] of [
+      [[],true], [[row],false], [[row,row],true],
+      [[{...row,file:'companion-runtime.spec.mjs'}],true],
+      [[{...row,group:'A'}],true],
+      [[{...row,title:title+' extra'}],true],
+    ]) assert.throws(() => assertHuntCatalog(rows,expected));
+    assert.equal(registeredHuntSkip(file,title),project!=='android-chromium');
+    assert.equal(registeredHuntSkip(file,title+' extra'),false);
+    assert.equal(registeredHuntSkip('companion-runtime.spec.mjs',title),false);
+    assert.equal(B.has('solo-equipment-resume'),true);
+    const catalog = (name=testName, f=file, p=project) => ({suites:[{specs:[{
+      file:f,title:name,id:'hunt-case',line:1,column:1,
+      tests:[{projectName:p,projectId:p}]
+    }]}],errors:[]});
+    const testName=title;
+    assertHuntCatalog(enumerate(catalog()),true);
+    assert.throws(() => enumerate(catalog(title,'nested/'+file)));
+    assert.throws(() => enumerate(catalog(title,'companion-runtime.spec.mjs')));
+    assert.throws(() => enumerate(catalog(title,file,profiles.find(p=>p!==project))));
+  });
+}
+}
