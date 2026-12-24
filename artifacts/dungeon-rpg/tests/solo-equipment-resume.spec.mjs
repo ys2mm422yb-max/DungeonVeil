@@ -107,7 +107,7 @@ function installHuntMountedFixture() {
   localStorage.setItem('dungeon-veil-language', 'de');
   localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
   sessionStorage.setItem(MARKER, '1');
-  const RealDate = Date, nativeRandom = Math.random, nativeSet = Storage.prototype.setItem;
+  const RealDate = Date, nativeSet = Storage.prototype.setItem;
   const offset = new RealDate(2026, 11, 23, 12).getTime() - RealDate.now();
   function FixtureDate(...args) {
     if (!new.target) return new RealDate(RealDate.now() + offset).toString();
@@ -117,31 +117,11 @@ function installHuntMountedFixture() {
   FixtureDate.prototype = RealDate.prototype;
   FixtureDate.now = () => RealDate.now() + offset;
   window.Date = FixtureDate; // date identity fixed; timestamp/actor IDs keep advancing.
-  let roll = null, denial = null, dropMiss = null, misses = 0;
-  let lastRoll = null;
+  let denial = null;
   const allowed = () => ['localhost','127.0.0.1'].includes(location.hostname)
     && sessionStorage.getItem(MARKER) === '1' && !localStorage.getItem('dungeon-veil-supabase-session-v1');
   const parse = key => JSON.parse(localStorage.getItem(key) || '{}');
   const snap = () => window.__dungeonVeilRuntimeEvidence?.snapshot();
-  const disarmRoll = () => {
-    if (roll) lastRoll = { floor: roll.floor, count: roll.count, complete: roll.complete };
-    roll = null;
-  };
-  Math.random = function () {
-    if (!allowed()) return nativeRandom();
-    if (dropMiss) { dropMiss = null; misses++; return 0.99; }
-    if (!roll) return nativeRandom();
-    if (performance.now() > roll.deadline || roll.count >= 64) { disarmRoll(); return nativeRandom(); }
-    const current = snap(), data = document.documentElement.dataset;
-    if (current?.floor === roll.floor && current.status === 'playing'
-        && data.dungeonVeilRunMode === 'solo' && data.dungeonVeilRoomBuildState === 'ready'
-        && Number(data.dungeonVeilRoomBuildFloor) === roll.floor
-        && parse(META).currentRunId === roll.runId
-        && Number(parse(RET).huntSchedule?.lastEvaluated || 0) < roll.floor) {
-      roll.count++; return 0;
-    }
-    return nativeRandom();
-  };
   Storage.prototype.setItem = function (key, value) {
     if (this !== localStorage || !allowed()) return nativeSet.call(this, key, value);
     if (denial?.active && key === RET) {
@@ -149,12 +129,6 @@ function installHuntMountedFixture() {
       throw new DOMException('Hunt fixture retention-only denial', 'QuotaExceededError');
     }
     const result = nativeSet.call(this, key, value);
-    if (roll && key === RET) {
-      const schedule = JSON.parse(String(value)).huntSchedule;
-      if (schedule?.runId === roll.runId && schedule.lastEvaluated === roll.floor) {
-        roll.complete = true; disarmRoll();
-      }
-    }
     if (denial && key === META) {
       const state = JSON.parse(String(value)), receipt = state.huntRewardReceipt;
       if (state.currentRunId === denial.runId && receipt?.runId === denial.runId
@@ -162,22 +136,13 @@ function installHuntMountedFixture() {
     }
     return result;
   };
-  // Suppress only the unrelated rare-drop chance immediately following a
-  // confirmed hunt completion toast. It is not a kill or reward substitute.
-  const huntToast = event => {
-    if (!allowed() || event.detail?.title !== 'JAGD ABGESCHLOSSEN' || roll) return;
-    const current = snap(), receipt = parse(META).huntRewardReceipt;
-    if (!current || ![8,15].includes(current.floor) || current.chapter !== 1
-        || receipt?.runId !== parse(META).currentRunId || !receipt.floors?.includes(current.floor)) return;
-    const token = {}; dropMiss = token;
-    queueMicrotask(() => { if (dropMiss === token) dropMiss = null; });
-  };
-  window.addEventListener('dungeon-veil-retention-toast', huntToast);
   window.__huntMountedFixture = Object.freeze({
     armRoll(floor, runId) {
       if (!allowed() || ![8,15].includes(floor) || parse(META).currentRunId !== runId
           || document.querySelector('[data-testid="run-hud"]')) throw new Error('Unsafe hunt roll arm');
-      roll = { floor, runId, count: 0, complete: false, deadline: performance.now()+35000 }; lastRoll = null;
+      const armed = window.__dungeonVeilRuntimeEvidence?.armSoloHuntRoll(floor, runId);
+      if (!armed || armed.floor !== floor || armed.runId !== runId || armed.count !== 0 || armed.complete) throw new Error('Unsafe or unavailable scoped hunt roll arm');
+      return armed.token;
     },
     armDenial(runId) {
       const current = snap();
@@ -187,11 +152,10 @@ function installHuntMountedFixture() {
       denial = { runId, active: false, denied: 0 };
     },
     finishDenial() { const n = denial?.denied || 0; denial = null; return n; },
-    status() { return { lastRoll: lastRoll && {...lastRoll}, misses, denial: denial && {...denial} }; },
+    status() { return { ...window.__dungeonVeilRuntimeEvidence?.soloHuntRollEvidence(), denial: denial && {...denial} }; },
     dispose() {
-      disarmRoll(); denial = dropMiss = null; Math.random = nativeRandom;
-      Storage.prototype.setItem = nativeSet; window.Date = RealDate;
-      window.removeEventListener('dungeon-veil-retention-toast', huntToast);
+      window.__dungeonVeilRuntimeEvidence?.clearSoloHuntRoll();
+      denial = null; Storage.prototype.setItem = nativeSet; window.Date = RealDate;
     },
   });
 }
@@ -335,12 +299,11 @@ test('Solo hunt resume and daily wallet receipt remain one-time', async ({page, 
     expect(start.daily).toMatchObject({date:'2026-12-23',selected:['hunts-2','frost-20','rooms-25-gold']});
     await saveToMenu(page);
     await setHuntCheckpoint(page,8,runId);
-    await page.evaluate(id=>window.__huntMountedFixture.armRoll(8,id),runId);
+    const firstToken = await page.evaluate(id=>window.__huntMountedFixture.armRoll(8,id),runId);
     await continueHuntRoom(page,8);
     const first=await huntEntryReceipt(page,8,runId);
     expect(first.frame.schedule.spawnedFloors).toEqual([8]);
-    expect(first.frame.fixture.lastRoll).toMatchObject({floor:8,complete:true});
-    expect(first.frame.fixture.lastRoll.count).toBeGreaterThan(0);
+    expect(first.frame.fixture.lastRoll).toEqual({runId,floor:8,token:firstToken,count:3,complete:true});
     expect(first.frame.wallet.dust).toBe(start.wallet.dust);
     await saveToMenu(page);
     await setHuntCheckpoint(page,8,runId,true);
@@ -349,6 +312,7 @@ test('Solo hunt resume and daily wallet receipt remain one-time', async ({page, 
     expect(pending.plan).toEqual(first.plan); expect(pending.actorId).not.toBe(first.actorId);
     expect(pending.frame.schedule.spawnedFloors).toEqual([8]);
     expect(pending.frame.wallet.dust).toBe(start.wallet.dust);
+    expect(pending.frame.fixture.lastRoll).toEqual(first.frame.fixture.lastRoll);
     await page.screenshot({path:testInfo.outputPath('hunt-pending-resume.png'),scale:'css'});
     receipts.push({phase:'pending',first,pending});
     await page.evaluate(id=>window.__huntMountedFixture.armDenial(id),runId);
@@ -377,12 +341,13 @@ test('Solo hunt resume and daily wallet receipt remain one-time', async ({page, 
     receipts.push({phase:'sealed',sealed});
     await saveToMenu(page);
     await setHuntCheckpoint(page,15,runId);
-    await page.evaluate(id=>window.__huntMountedFixture.armRoll(15,id),runId);
+    const nextToken = await page.evaluate(id=>window.__huntMountedFixture.armRoll(15,id),runId);
+    expect(nextToken).not.toBe(firstToken);
     await continueHuntRoom(page,15);
     const next=await huntEntryReceipt(page,15,runId);
     expect(next.frame.schedule.spawnedFloors).toEqual([8,15]);
     expect(next.frame.wallet.dust).toBe(paid.wallet.dust);
-    expect(next.frame.fixture.lastRoll).toMatchObject({floor:15,complete:true});
+    expect(next.frame.fixture.lastRoll).toEqual({runId,floor:15,token:nextToken,count:3,complete:true});
     await realHuntKill(page,next.actorId);
     await expect.poll(async () => (await huntMountedState(page)).wallet.hunt?.floors,{timeout:8000}).toEqual([8,15]);
     const later=await huntMountedState(page);

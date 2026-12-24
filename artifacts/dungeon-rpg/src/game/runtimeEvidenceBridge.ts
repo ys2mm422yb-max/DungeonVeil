@@ -6,6 +6,7 @@ import { GameEngine } from './runEngine';
 import { isEnemyFamilyId, runtimeEnemyTypeForFamily, type EnemyFamilyId } from './enemyRegistry';
 import { ensureVeilHeartConsumedForCurrentRun } from './veilRelics';
 import { exportSaveBundle, importSaveBundle, type DungeonVeilSaveBundle } from './persistentSaveBundle';
+import { armSoloHuntQaRoll, clearMismatchedSoloHuntQaEngine, clearSoloHuntQaEvidence, soloHuntQaEvidence } from './soloHuntQaRoll';
 
 const MARKER = 'dungeon-veil-runtime-evidence-v1';
 const META_KEY = 'dungeon-veil-meta';
@@ -24,6 +25,9 @@ type TerminalDeathTransitionArm = {
 
 type RuntimeEvidenceApi = {
   snapshot: () => Record<string, unknown> | null;
+  armSoloHuntRoll: (floor: number, runId: string) => ReturnType<typeof armSoloHuntQaRoll>;
+  soloHuntRollEvidence: () => ReturnType<typeof soloHuntQaEvidence>;
+  clearSoloHuntRoll: () => void;
   prepareTerminalDeathEvidence: () => Record<string, unknown> | null;
   forcePlayerDeath: () => Record<string, unknown> | null;
   forcePlayerDeathWithStarvedTerminalEmit: (delayMs?: number) => Record<string, unknown> | null;
@@ -180,6 +184,12 @@ function attachApi(): void {
   if (!allowed()) return;
   window.__dungeonVeilRuntimeEvidence = {
     snapshot: () => stateSnapshot(),
+    armSoloHuntRoll: (floor, runId) => {
+      if (!allowed() || !currentEngine || document.querySelector('[data-testid="run-hud"]')) return null;
+      return armSoloHuntQaRoll(currentEngine, floor, runId);
+    },
+    soloHuntRollEvidence: () => currentEngine ? soloHuntQaEvidence(currentEngine) : null,
+    clearSoloHuntRoll: clearSoloHuntQaEvidence,
     exportSaveBundle,
     importSaveBundle,
     prepareTerminalDeathEvidence: () => {
@@ -404,6 +414,7 @@ function attachApi(): void {
 
 export function attachRuntimeEvidenceEngine(engine: GameEngine, hooks: RuntimeEvidenceHooks = {}): void {
   if (!allowed()) return;
+  clearMismatchedSoloHuntQaEngine(engine);
   currentEngine = engine;
   evidenceHooks = hooks;
   attachApi();
@@ -418,6 +429,7 @@ export function installRuntimeEvidenceBridge(): void {
   const update = prototype.update;
 
   prototype.startNewGame = function (this: GameEngine, ...args: any[]) {
+    clearSoloHuntQaEvidence();
     terminalDeathTransitionArm = null;
     currentEngine = this;
     const result = start.apply(this, args);
@@ -425,6 +437,7 @@ export function installRuntimeEvidenceBridge(): void {
     return result;
   };
   prototype.continueGame = function (this: GameEngine, ...args: any[]) {
+    clearMismatchedSoloHuntQaEngine(this);
     terminalDeathTransitionArm = null;
     currentEngine = this;
     const result = resume.apply(this, args);

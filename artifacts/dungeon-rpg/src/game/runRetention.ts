@@ -8,6 +8,7 @@ import { isCanonicalDailyRewardDate, loadMetaProgression, saveMetaProgression } 
 import { getEncounterFamilyPlan } from './encounterPlan';
 import { isEnemyFamilyId, type EnemyFamilyId } from './enemyRegistry';
 import { bindCanonicalEnemyFamilies, canonicalFamilyIdForEnemy } from './enemyFamilyRuntime';
+import { takeSoloHuntQaRoll, takeSoloHuntQaRelicMiss } from './soloHuntQaRoll';
 import {
   VEIL_RELICS,
   advanceGuardianCrownForCurrentRun,
@@ -339,21 +340,24 @@ function scheduleSoloHunt(engine: GameEngine, state: RunRetentionState): void {
   const maxHunts = Math.min(5, 3 + (relic === 'ash-eye' ? 1 : 0) + (riftActive ? 1 : 0));
   const minimumFloor = relic === 'ash-eye' ? 6 : 8;
   const living = engine.state.enemies.filter(enemy => enemy.hp > 0 && !enemy.isDead);
+  let qaRoll: ReturnType<typeof takeSoloHuntQaRoll> = null;
   if (schedule.spawned < maxHunts && floor >= minimumFloor && !isBossRoom(floor)
       && floor - schedule.lastHuntFloor >= 7 && living.length) {
     const chance = Math.min(0.16 + (riftActive ? 0.22 : 0) + (relic === 'ash-eye' ? 0.12 : 0) + schedule.roomsSince * 0.075,
       riftActive ? 0.88 : relic === 'ash-eye' ? 0.78 : 0.68);
-    if (Math.random() <= chance) {
+    qaRoll = takeSoloHuntQaRoll(engine, runId, floor);
+    if ((qaRoll?.draw('chance') ?? Math.random()) <= chance) {
       const target = [...living].sort((a,b) => b.maxHp - a.maxHp)[0];
       const slot = huntSpawnSlot(target.id, floor);
       if (slot !== null) {
-        schedule.pending = { floor, slot, enemyType: target.enemyType, name: HUNT_NAMES[Math.floor(Math.random() * HUNT_NAMES.length)],
-          variant: Math.floor(Math.random() * 3), claimed: false };
+        schedule.pending = { floor, slot, enemyType: target.enemyType, name: HUNT_NAMES[Math.floor((qaRoll?.draw('name') ?? Math.random()) * HUNT_NAMES.length)],
+          variant: Math.floor((qaRoll?.draw('variant') ?? Math.random()) * 3), claimed: false };
         schedule.spawned++; schedule.spawnedFloors.push(floor); schedule.lastHuntFloor = floor; schedule.roomsSince = 0;
       }
     } else schedule.roomsSince = Math.min(100, schedule.roomsSince + 1);
   }
-  if (!persistHuntSchedule(schedule, expected)) return;
+  if (!persistHuntSchedule(schedule, expected)) { qaRoll?.finish(false); return; }
+  qaRoll?.finish(Boolean(schedule.pending));
   state.soloHunt = schedule;
   restoreSoloHunt(engine, state);
 }
@@ -414,7 +418,8 @@ function pulseHuntAura(engine: GameEngine, state: RunRetentionState, time: numbe
 function spawnRareRelicDrop(engine: GameEngine, state: RunRetentionState, source: 'hunt' | 'boss', x: number, y: number): void {
   const riftBonus = activeWeeklyRiftId() === 'empty-veil' ? (source === 'hunt' ? 0.05 : 0.03) : 0;
   const baseChance = source === 'hunt' ? 0.1 : engine.state.floor === 50 ? 0.2 : 0.12;
-  const relicId = rollVeilRelicDrop(source, baseChance + riftBonus);
+  const qaRelicMiss = source === 'hunt' ? takeSoloHuntQaRelicMiss(engine) : undefined;
+  const relicId = rollVeilRelicDrop(source, baseChance + riftBonus, qaRelicMiss ?? Math.random);
   if (!relicId) return;
   const itemId = `relic-drop-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   engine.state.items.push({ id: itemId, type: 'item', itemType: 'relic', relicId, value: 0, x: x - 10, y: y - 10, width: 20, height: 20, vx: 0, vy: 0, color: VEIL_RELICS[relicId].accent, spawnTime: performance.now() });
