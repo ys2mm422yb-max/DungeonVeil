@@ -23,6 +23,13 @@ if(phone){ const transfer='autopilot-product-journeys'; assert(B.delete(transfer
 const skipTitle = 'Block 20 installed iPhone menu preserves portrait and touch through lifecycle';
 const soloAudioTitle = 'Solo loads audio only after interaction and plays confirmed dash and hits';
 const soloAudioFile = 'solo-equipment-resume.spec.mjs';
+const soloHuntTitle = 'Solo hunt resume and daily wallet receipt remain one-time';
+function requiresSoloHuntCase(specSource){
+ const declarations=[...specSource.matchAll(/\btest\s*\(\s*(['"])([^'"\r\n]+)\1\s*,/g)].filter(m=>m[2]===soloHuntTitle).length;
+ assert(declarations<=1); return declarations===1;
+}
+function assertHuntCatalog(rows,expected){const found=rows.filter(x=>x.title===soloHuntTitle);assert.equal(found.length,expected?1:0);if(expected){assert.equal(found[0].file,soloAudioFile);assert.equal(found[0].group,'B');}}
+function registeredHuntSkip(file,title){return !phone && file===soloAudioFile && title===soloHuntTitle;}
 function requiresSoloAudioCase(specSource){
  // The new Ready catalog entry is bound to the exact tracked spec, not to the reports being joined.
  const declarations = [...specSource.matchAll(/\btest\s*\(\s*(['"])([^'"\r\n]+)\1\s*,/g)]
@@ -162,6 +169,7 @@ function enumerate(j){
  function visit(suites){ for(const s of suites){for(const x of s.specs??[]){
   assert.equal(x.tests.length,1);
   const t=x.tests[0]; const file=path.basename(x.file);
+  if(x.title===soloHuntTitle) assert.equal(x.file,soloAudioFile);
   assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project); if(tablet||iphone)assert.equal(t.projectId,project);
   const stem=file.replace(/\.spec\.mjs$/,''); assert(A.has(stem)!==B.has(stem));
   rows.push({id:x.id,file,title:x.title,...(phone||iphone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
@@ -195,7 +203,7 @@ function validateShard(j,a,g,expected){
  assert.deepEqual(keys(rows),keys(expected.filter(x=>x.group===g)));
  for(const {file,title,t,line,column} of rows){
   const skip=(!iphone && file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
-   || ((phone||iphone) && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1);
+   || ((phone||iphone) && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1) || registeredHuntSkip(file,title);
   assert.equal(t.results.length,1); assert.equal(t.results[0].retry,0);
   if(tablet||iphone){assert.deepEqual(t.results[0].errors,[]); assert(!t.results[0].error); assert.equal(t.results[0].parallelIndex,0); assert(Number.isSafeInteger(t.results[0].workerIndex)&&t.results[0].workerIndex>=0); assert(Number.isFinite(t.results[0].duration)&&t.results[0].duration>=0);}
   assert.equal(t.results[0].status,skip?'skipped':'passed');
@@ -210,7 +218,7 @@ function validateShard(j,a,g,expected){
    assert(img.length>=33&&img.length<=16*1024*1024);validateTabletPng(img,1179,2556);
  }
  const skips=rows.filter(r=>r.t.status==='skipped').length;
- assert.equal(skips,g==='A'?(phone?2:1):0);
+ assert.equal(skips,g==='A'?(phone?2:1):expected.filter(x=>registeredHuntSkip(x.file,x.title)).length);
  assert.deepEqual([j.stats.expected,j.stats.skipped,j.stats.unexpected,j.stats.flaky],[rows.length-skips,skips,0,0]);
 }
 function normalizedTabletConfig(config,{catalog=false}={}){
@@ -219,7 +227,7 @@ function normalizedTabletConfig(config,{catalog=false}={}){
  assert(Array.isArray(projects));assert.equal(projects.filter(p=>p.name===project).length,1);for(const p of projects){assert.equal(p.retries,0);assert.equal(p.repeatEach,1);}
  return {...core,metadata:strip(metadata),projects:projects.map(({metadata,...p})=>({...p,metadata:strip(metadata)}))};
 }
-function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
+function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false,expectSoloHunt=false}={}){
  const rows=enumerate(cat);
  if(tablet||iphone){
   assert.deepEqual([cat.stats.expected,cat.stats.skipped,cat.stats.unexpected,cat.stats.flaky],[0,rows.length,0,0]);
@@ -238,6 +246,9 @@ function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  if(expectSoloAudio) assert.equal(audioRows[0].group,'B');
  const expectedCounts=phone?[46,31]:ipad?[35,41]:iphone?[43,34]:[43,35];
  if(expectSoloAudio) expectedCounts[1]++;
+ assertHuntCatalog(rows,expectSoloHunt);
+ if(expectSoloHunt) expectedCounts[1]++;
+ const huntSkip=expectSoloHunt&&!phone?1:0;
 
  assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
  assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],expectedCounts);
@@ -247,7 +258,7 @@ function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false}={}){
  const start=Math.min(...reports.map(j=>Date.parse(j.stats.startTime)));
  const end=Math.max(...reports.map(j=>Date.parse(j.stats.startTime)+j.stats.duration));
  assert(Number.isFinite(start)&&Number.isFinite(end)&&end>start);
- return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:rows.length-(phone?2:1),skipped:phone?2:1}};
+ return {...ar,suites:[...ar.suites,...br.suites],stats:{...ar.stats,startTime:new Date(start).toISOString(),duration:end-start,expected:rows.length-(phone?2:1)-huntSkip,skipped:(phone?2:1)+huntSkip}};
 }
 function publish(target,report){
  // A complete file appears atomically, and an existing canonical result cannot be replaced accidentally.
@@ -278,7 +289,7 @@ function chapterManifest(dir){
 }
 function createTabletProof(g,reportPath){const dir=path.dirname(reportPath);const lastRunSha256=lastRunProof(dir);if(g==='A')return {lastRunSha256};const raw=chapterManifest(dir);fs.writeFileSync(path.join(dir,'chapter-media-manifest.json'),raw,{flag:'wx'});return {lastRunSha256,chapterMediaManifestSha256:fingerprint(raw)};}
 function verifyTabletProof(g,reportPath,receipt){const dir=path.dirname(reportPath);assert.equal(receipt.lastRunSha256,lastRunProof(dir));delete receipt.lastRunSha256;if(g==='B'){const raw=fs.readFileSync(path.join(dir,'chapter-media-manifest.json'));assert.equal(receipt.chapterMediaManifestSha256,fingerprint(raw));assert.deepEqual(raw,chapterManifest(dir));delete receipt.chapterMediaManifestSha256;}else assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}
-export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,bindIphoneReadyReceipt,bindOrdinaryDraftTabletReceipt,proof};
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase,requiresSoloHuntCase,assertHuntCatalog,registeredHuntSkip,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,bindIphoneReadyReceipt,bindOrdinaryDraftTabletReceipt,proof};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
  if(mode==='authorize-target-push'){assert.equal(args.length,1);authorizeTargetPush(read(args[0]));}
@@ -302,8 +313,9 @@ if(process.argv[1]===new URL(import.meta.url).pathname){
   delete ra.reportSha256;delete rb.reportSha256;
   if(tablet){verifyTabletProof('A',aReport,ra);verifyTabletProof('B',bReport,rb);}else if(iphone){for(const [receipt,reportPath] of [[ra,aReport],[rb,bReport]]){assert.equal(receipt.lastRunSha256,lastRunProof(path.dirname(reportPath)));delete receipt.lastRunSha256;assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}}
   const a=authority(build);
-  const expectSoloAudio=requiresSoloAudioCase(git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`));
-  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio}));
+  const soloSpecSource=git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`);
+  const expectSoloAudio=requiresSoloAudioCase(soloSpecSource),expectSoloHunt=requiresSoloHuntCase(soloSpecSource);
+  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio,expectSoloHunt}));
  }else throw new Error('usage: args ALL|A|B; receipt A|B BUILD_SHA256 REPORT [CATALOG]; join CATALOG A B RECEIPT_A RECEIPT_B BUILD_SHA256 NEW_REPORT');
 }
 
