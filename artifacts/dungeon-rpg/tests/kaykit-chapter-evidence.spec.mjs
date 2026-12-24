@@ -175,19 +175,76 @@ async function pressWallDirection(page, key, ms) {
   try { await page.waitForTimeout(ms); } finally { await page.keyboard.up(key); }
 }
 
-async function moveWallPlayer(page, room, key, target, axis, reached = frame => Math.abs((typeof target === 'function' ? target(frame) : target)-frame.wall[axis]) <= 0.6) {
-  // Bound by both pulses and total duration; never bypass collision or reset.
+async function moveWallPlayer(page, room, key, target, axis, initial) {
+  // Fixed-axis travel: hold a genuine key while the browser observes first
+  // entry into the original ±0.6 band. Host pulse roundtrips exhausted the
+  // same six-second budget on tablet AWAY and return despite clear movement.
   const deadline = Date.now() + 6_000;
-  let frame = await wallFrame(page, room);
-  for (let pulse = 0; pulse < 20 && Date.now() < deadline; pulse++) {
-    if (reached(frame)) return frame;
-    const remaining = (typeof target === 'function' ? target(frame) : target) - frame.wall[axis];
-    const direction = remaining > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
-      : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
-    await pressWallDirection(page, direction, Math.abs(remaining) > 3 ? 360 : Math.abs(remaining) > 1.5 ? 180 : 75);
+  expect(Number.isFinite(target) && ['playerX', 'playerZ'].includes(axis)).toBe(true);
+  // The caller supplies the immediately preceding, verified wallFrame.
+  let frame = initial;
+  const orth = axis === 'playerX' ? 'playerZ' : 'playerX';
+  const orthOrigin = frame.wall[orth];
+  const reached = sample => Math.abs(target-sample.wall[axis]) <= 0.6;
+  const verify = sample => {
+    expect(sample.wall.floor).toBe(room);
+    expect(sample.run.floor).toBe(room);
+    expect(sample.run.status).toBe('playing');
+    expect(sample.wall.key).toBe(key);
+    expect(sample.expected).toBe(key);
+    expect(sample.ready).toBe(key);
+    expect(Number.isFinite(sample.wall[axis]) && Number.isFinite(sample.wall[orth])).toBe(true);
+    expect(Math.abs(sample.wall[orth]-orthOrigin)).toBeLessThan(0.75);
+    expect(Date.now(), 'bounded fixed-axis input deadline').toBeLessThanOrEqual(deadline);
+  };
+  verify(frame);
+  // An already-in-band initial frame cannot certify travel without a fresh read.
+  if (reached(frame)) {
     frame = await wallFrame(page, room);
-    expect(frame.wall.key).toBe(key);
+    verify(frame);
+    if (reached(frame)) return frame;
   }
+  for (let hold = 0; hold < 20 && Date.now() < deadline; hold++) {
+    if (reached(frame)) return frame;
+    const start = frame.wall[axis];
+    const sign = target > start ? 1 : -1;
+    const direction = sign > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
+      : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
+    let observed;
+    try {
+      await page.keyboard.down(direction);
+      const available = deadline - Date.now();
+      expect(available, 'bounded fixed-axis input deadline').toBeGreaterThan(0);
+      observed = await page.waitForFunction(({ floor, key, target, axis, orth, orthOrigin, start, sign }) => {
+        const wall = window.__dungeonVeilWallEvidence?.();
+        const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+        const host = document.querySelector('[data-testid="run-three-host"]');
+        if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
+          run.status !== 'playing' || wall.key !== key ||
+          host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
+          !Number.isFinite(wall[axis]) || !Number.isFinite(wall[orth]) ||
+          Math.abs(wall[orth]-orthOrigin) >= 0.75 || sign*(wall[axis]-start) < -0.6) return 'invalid';
+        // Stop for first band entry or a crossing. Keyup latency may move
+        // another step, so only the real post-keyup frame can pass the band.
+        return sign*(wall[axis]-target) >= -0.6 ? 'entered-or-crossed' : false;
+      }, { floor: room, key, target, axis, orth, orthOrigin, start, sign }, { polling: 'raf', timeout: available });
+    } finally {
+      await page.keyboard.up(direction);
+    }
+    try {
+      expect(Date.now(), 'bounded fixed-axis input deadline').toBeLessThanOrEqual(deadline);
+      expect(await observed.jsonValue(), 'bounded real-input movement reached target').toBe('entered-or-crossed');
+    } finally {
+      await observed.dispose();
+    }
+    frame = await wallFrame(page, room);
+    verify(frame);
+    if (reached(frame)) return frame;
+    // A real overshoot can be corrected only in the opposite direction
+    // under the same deadline and hold cap. Stalled/wrong-way movement fails.
+    expect(sign*(frame.wall[axis]-target), 'fixed-axis input crossed target before correction').toBeGreaterThan(0.6);
+  }
+  verify(frame);
   expect(reached(frame), 'bounded real-input movement reached target').toBe(true);
   return frame;
 }
@@ -367,7 +424,7 @@ async function focusedChapterJourney(page, testInfo, room) {
     expect(reachedAway(receipt.away.after)).toBe(true);
     verifyWallPair(receipt.away.before, ids, false);
     verifyWallPair(receipt.away.after, ids, false);
-    await moveWallPlayer(page, room, key, x, 'playerX');
+    await moveWallPlayer(page, room, key, x, 'playerX', receipt.away.after);
     await settleWallPair(page, room, key, ids, true);
     receipt.returned = await captureWallFrame(page, testInfo, room, 'return', key);
     verifyWallPair(receipt.returned.before, ids, true);
@@ -396,7 +453,7 @@ async function focusedChapterJourney(page, testInfo, room) {
       currentBoss(frame);
       return frame.run.effects.some(id => matchesWarning(id));
     };
-    receipt.approachInitial = await moveWallPlayer(page, room, key, 7.5, 'playerZ');
+    receipt.approachInitial = await moveWallPlayer(page, room, key, 7.5, 'playerZ', receipt.returned.after);
     receipt.approach = inBossRange(receipt.approachInitial) || hasCurrentBossWarning(receipt.approachInitial)
       ? receipt.approachInitial
       : await approachLiveRoom10Boss(page, room, key, receipt.approachInitial, currentBoss,
@@ -405,8 +462,8 @@ async function focusedChapterJourney(page, testInfo, room) {
 
   } else {
     // Room11's central chest and shrine are not a path; remain near the lower lane.
-    await moveWallPlayer(page, room, key, baseline.wall.playerX + 2.5, 'playerX');
-    await moveWallPlayer(page, room, key, 8.5, 'playerZ');
+    const room11Across = await moveWallPlayer(page, room, key, baseline.wall.playerX + 2.5, 'playerX', baseline);
+    await moveWallPlayer(page, room, key, 8.5, 'playerZ', room11Across);
   }
   const combat = room === 10 ? receipt.approach : await wallFrame(page, room);
 
