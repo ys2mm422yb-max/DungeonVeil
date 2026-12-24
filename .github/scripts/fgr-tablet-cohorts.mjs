@@ -80,6 +80,33 @@ function bindIphoneReadyReceipt(raw,e,event,identity){
  assert(receipt.adaptive_plan?.status==='valid'&&receipt.binding_history?.status==='clear');
  return {project,checkout:identity.checkout,parents:identity.parents,tree:identity.tree,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number,selectorSha256:fingerprint(raw)};
 }
+function bindOrdinaryDraftTabletReceipt(raw,e,event,identity){
+ assert(tablet&&Buffer.isBuffer(raw)&&raw.length>0&&raw.length<=128*1024);
+ const pr=event?.pull_request,hex=/^[a-f0-9]{40}$/;
+ assert(e.GITHUB_ACTIONS==='true'&&e.GITHUB_EVENT_NAME==='pull_request'&&e.GITHUB_REPOSITORY===repo&&event.repository?.full_name===repo);
+ assert(['fgr-plan','tablet-fgr-pilot-shards','tablet-fgr-pilot-join'].includes(e.GITHUB_JOB));
+ assert(pr?.draft===true&&Number.isSafeInteger(pr.number)&&pr.number>0&&pr.base.ref===baseRef&&pr.base.repo?.full_name===repo&&pr.head.repo?.full_name===repo);
+ assert(hex.test(pr.base.sha)&&hex.test(pr.head.sha)&&pr.base.sha!==pr.head.sha&&hex.test(e.GITHUB_SHA)&&hex.test(identity.tree));
+ const ref='refs/pull/'+pr.number+'/merge';
+ assert(e.GITHUB_REF===ref&&e.GITHUB_SERVER_URL==='https://github.com');
+ assert(e.GITHUB_WORKFLOW_REF===repo+'/.github/workflows/full-game-regression.yml@'+ref&&e.GITHUB_WORKFLOW_SHA===e.GITHUB_SHA);
+ assert(identity.merge===e.GITHUB_SHA&&identity.checkout===(e.GITHUB_JOB==='fgr-plan'?pr.head.sha:e.GITHUB_SHA));
+ assert.deepEqual(identity.parents,[pr.base.sha,pr.head.sha]);
+ assert(typeof e.GITHUB_RUN_ID==='string'&&/^[1-9][0-9]*$/.test(e.GITHUB_RUN_ID)&&Number.isSafeInteger(Number(e.GITHUB_RUN_ID))&&e.GITHUB_RUN_ATTEMPT==='1');
+ const receipt=JSON.parse(raw.toString('utf8'));
+ assert.deepEqual(Object.keys(receipt).sort(),['schema_version','event_name','base_sha','head_sha','draft','requested_mode','resolved_mode','reasons','adaptive_plan','binding_history','changed_file_count','changed_files_sha256','changed_files'].sort());
+ assert(receipt.schema_version===1&&receipt.event_name==='pull_request'&&receipt.draft===true&&receipt.requested_mode==='full'&&receipt.resolved_mode==='full'&&receipt.base_sha===pr.base.sha&&receipt.head_sha===pr.head.sha);
+ assert.deepEqual(receipt.reasons,['explicit_full']);
+ assert(receipt.adaptive_plan?.status==='valid'&&['low','medium','high','critical'].includes(receipt.adaptive_plan.risk)&&typeof receipt.adaptive_plan.domains==='string'&&receipt.adaptive_plan.domains.trim());
+ assert(receipt.binding_history?.status==='clear'&&Array.isArray(receipt.binding_history.conclusions)&&receipt.binding_history.conclusions.length>0&&receipt.binding_history.conclusions.every(x=>x==='success'));
+ const files=receipt.changed_files;
+ assert(Array.isArray(files)&&files.length>0&&files.length===receipt.changed_file_count&&new Set(files).size===files.length);
+ assert(files.every(x=>typeof x==='string'&&x.length>0&&x.trim()===x&&!x.startsWith('/')&&!x.includes('\\')&&!x.includes('../')&&!/[\r\n\0]/.test(x)));
+ assert.deepEqual(files,[...files].sort());assert.equal(receipt.changed_files_sha256,fingerprint(Buffer.from(files.join('\n')+'\n')));
+ if(e.GITHUB_JOB==='fgr-plan')assert.deepEqual(files,identity.changedFiles);
+ return {checkout:identity.merge,parents:identity.parents,tree:identity.tree,run:e.GITHUB_RUN_ID,attempt:e.GITHUB_RUN_ATTEMPT,number:pr.number,selectorSha256:fingerprint(raw)};
+}
+
 function authority(build){
  const e=process.env;
  const event=read(e.GITHUB_EVENT_PATH);
@@ -97,6 +124,11 @@ function authority(build){
  const draftPilot=pr.draft===true && pr.base.sha===target && /^fix\/ci-fgr-tablet-pilot-\d+$/.test(pr.head.ref)
    && typeof pr.body==='string' && pr.body.split(/\r?\n/).includes('<!-- dungeon-veil-fgr-tablet-pilot -->');
  if(iphone){assert(digest.test(build)&&digest.test(e.FGR_IPHONE_SELECTOR_SHA));const bound=bindIphoneReadyReceipt(fs.readFileSync(e.FGR_IPHONE_SELECTION),e,event,{checkout,parents,tree:git('rev-parse','HEAD^{tree}')});assert.equal(bound.selectorSha256,e.FGR_IPHONE_SELECTOR_SHA);return {...bound,build};}
+ if(tablet&&e.FGR_DRAFT_TABLET_SELECTOR_SHA){
+  assert(digest.test(build)&&digest.test(e.FGR_DRAFT_TABLET_SELECTOR_SHA));
+  const bound=bindOrdinaryDraftTabletReceipt(fs.readFileSync(e.FGR_DRAFT_TABLET_SELECTION),e,event,{checkout,merge:checkout,parents,tree:git('rev-parse','HEAD^{tree}')});
+  assert.equal(bound.selectorSha256,e.FGR_DRAFT_TABLET_SELECTOR_SHA);return {...bound,build};
+ }
  const ready=pr.draft===false && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
    && /^[a-f0-9]{40}$/.test(pr.base.sha) && /^[a-f0-9]{40}$/.test(pr.head.sha) && /^[a-f0-9]{40}$/.test(e.GITHUB_SHA);
  const ipadDraft=pr.draft===true && pr.base.repo?.full_name===repo && Number.isSafeInteger(pr.number) && pr.number>0
@@ -235,10 +267,17 @@ function chapterManifest(dir){
 }
 function createTabletProof(g,reportPath){const dir=path.dirname(reportPath);const lastRunSha256=lastRunProof(dir);if(g==='A')return {lastRunSha256};const raw=chapterManifest(dir);fs.writeFileSync(path.join(dir,'chapter-media-manifest.json'),raw,{flag:'wx'});return {lastRunSha256,chapterMediaManifestSha256:fingerprint(raw)};}
 function verifyTabletProof(g,reportPath,receipt){const dir=path.dirname(reportPath);assert.equal(receipt.lastRunSha256,lastRunProof(dir));delete receipt.lastRunSha256;if(g==='B'){const raw=fs.readFileSync(path.join(dir,'chapter-media-manifest.json'));assert.equal(receipt.chapterMediaManifestSha256,fingerprint(raw));assert.deepEqual(raw,chapterManifest(dir));delete receipt.chapterMediaManifestSha256;}else assert(!Object.hasOwn(receipt,'chapterMediaManifestSha256'));}
-export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,bindIphoneReadyReceipt,proof};
+export {A,B,configuration,enumerate,join,requiresSoloAudioCase,chapterManifest,lastRunProof,validateTabletPng,fixedTargetPushAuthority,authorizeTargetPush,bindTargetPushReceipt,bindIphoneReadyReceipt,bindOrdinaryDraftTabletReceipt,proof};
 if(process.argv[1]===new URL(import.meta.url).pathname){
  const [mode,...args]=process.argv.slice(2);
  if(mode==='authorize-target-push'){assert.equal(args.length,1);authorizeTargetPush(read(args[0]));}
+ else if(mode==='authorize-draft-tablet'){
+  assert.equal(args.length,3);
+  const event=read(process.env.GITHUB_EVENT_PATH),merge=read(args[1]);
+  assert(process.env.GITHUB_JOB==='fgr-plan');
+  const bound=bindOrdinaryDraftTabletReceipt(fs.readFileSync(args[0]),process.env,event,{checkout:git('rev-parse','HEAD'),merge:merge.sha,parents:merge.parents?.map(p=>p.sha),tree:merge.tree?.sha,changedFiles:fs.readFileSync(args[2],'utf8').split(/\r?\n/).map(x=>x.trim()).filter(Boolean).sort()});
+  console.log(bound.selectorSha256);
+ }
  else if(mode==='args') {
   const [g]=args;assert(['A','B','ALL'].includes(g));
   for(const x of [...configuration,...(g==='ALL'?[]:[...(g==='A'?A:B)].map(s=>`tests/${s.replaceAll('-','[-]')}[.]spec[.]mjs$`))])console.log(x);
