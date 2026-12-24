@@ -96,9 +96,20 @@ function bindOrdinaryDraftTabletReceipt(raw,e,event,identity){
  const receipt=JSON.parse(raw.toString('utf8'));
  assert.deepEqual(Object.keys(receipt).sort(),['schema_version','event_name','base_sha','head_sha','draft','requested_mode','resolved_mode','reasons','adaptive_plan','binding_history','changed_file_count','changed_files_sha256','changed_files'].sort());
  assert(receipt.schema_version===1&&receipt.event_name==='pull_request'&&receipt.draft===true&&receipt.requested_mode==='full'&&receipt.resolved_mode==='full'&&receipt.base_sha===pr.base.sha&&receipt.head_sha===pr.head.sha);
- assert.deepEqual(receipt.reasons,['explicit_full']);
  assert(receipt.adaptive_plan?.status==='valid'&&['low','medium','high','critical'].includes(receipt.adaptive_plan.risk)&&typeof receipt.adaptive_plan.domains==='string'&&receipt.adaptive_plan.domains.trim());
- assert(receipt.binding_history?.status==='clear'&&Array.isArray(receipt.binding_history.conclusions)&&receipt.binding_history.conclusions.length>0&&receipt.binding_history.conclusions.every(x=>x==='success'));
+ const history=receipt.binding_history;
+ assert(Array.isArray(history?.conclusions)&&history.conclusions.length>0);
+ if(history.status==='clear'){
+  assert.deepEqual(receipt.reasons,['explicit_full']);
+  assert(history.conclusions.every(x=>x==='success'));
+ }else{
+  // Exactly the known binding-full synchronize recovery may change fresh
+  // tablet topology. Same full canonical tests and exact join; no reuse.
+  assert(event.action==='synchronize'&&history.status==='binding');
+  assert.deepEqual(receipt.reasons,['explicit_full','binding_history_binding_full']);
+  const binding=['action_required','cancelled','failure','stale','timed_out'];
+  assert(history.conclusions.every(x=>x==='success'||binding.includes(x))&&history.conclusions.some(x=>binding.includes(x)));
+ }
  const files=receipt.changed_files;
  assert(Array.isArray(files)&&files.length>0&&files.length===receipt.changed_file_count&&new Set(files).size===files.length);
  assert(files.every(x=>typeof x==='string'&&x.length>0&&x.trim()===x&&!x.startsWith('/')&&!x.includes('\\')&&!x.includes('../')&&!/[\r\n\0]/.test(x)));
