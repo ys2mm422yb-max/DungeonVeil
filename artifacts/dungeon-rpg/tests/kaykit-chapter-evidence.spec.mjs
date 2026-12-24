@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
@@ -174,13 +175,13 @@ async function pressWallDirection(page, key, ms) {
   try { await page.waitForTimeout(ms); } finally { await page.keyboard.up(key); }
 }
 
-async function moveWallPlayer(page, room, key, target, axis, reached = frame => Math.abs(target-frame.wall[axis]) <= 0.6) {
+async function moveWallPlayer(page, room, key, target, axis, reached = frame => Math.abs((typeof target === 'function' ? target(frame) : target)-frame.wall[axis]) <= 0.6) {
   // Bound by both pulses and total duration; never bypass collision or reset.
   const deadline = Date.now() + 6_000;
   let frame = await wallFrame(page, room);
   for (let pulse = 0; pulse < 20 && Date.now() < deadline; pulse++) {
-    const remaining = target - frame.wall[axis];
     if (reached(frame)) return frame;
+    const remaining = (typeof target === 'function' ? target(frame) : target) - frame.wall[axis];
     const direction = remaining > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
       : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
     await pressWallDirection(page, direction, Math.abs(remaining) > 3 ? 360 : Math.abs(remaining) > 1.5 ? 180 : 75);
@@ -249,6 +250,10 @@ async function focusedChapterJourney(page, testInfo, room) {
   expect(baseline.run.maxHp).toBe(9999 + 44); // boosted QA base plus seeded lv3 ranger-cloak; not balance acceptance
   expect(baseline.run.livingEnemies).toBeGreaterThan(0);
   const receipt = { room, scope: 'forced QA room entry; boosted stats; trusted keyboard movement; no natural clear or portal claim', baseline };
+  const bossId = room === 10 ? baseline.run.livingEnemyPositions[0]?.id : null;
+  const matchesWarning = id => room === 10
+    ? id.startsWith('telegraph-room10-range-') && !!bossId && id.endsWith('-' + bossId)
+    : id.startsWith('telegraph-') || id.startsWith('mage-cast-');
   if (room === 10) {
     await expect(page.getByTestId('run-enemy-status')).toHaveText('BOSSRAUM');
     const ids = frontPair(baseline.wall);
@@ -273,23 +278,88 @@ async function focusedChapterJourney(page, testInfo, room) {
     receipt.returned = await captureWallFrame(page, testInfo, room, 'return', key);
     verifyWallPair(receipt.returned.before, ids, true);
     verifyWallPair(receipt.returned.after, ids, true);
-    await moveWallPlayer(page, room, key, 7.5, 'playerZ');
+    // The Room10 boss range is 72 game units. At low FPS the boss may
+    // still be too far from the original approach, and at higher FPS it
+    // may already be behind the player. Follow the actual live boss center
+    // along the proven clear central Z lane with bounded trusted inputs.
+    expect(baseline.run.livingEnemies).toBe(1);
+    expect(bossId).toBeTruthy();
+    const currentBoss = frame => {
+      expect(frame.run.livingEnemies).toBe(1);
+      const boss = frame.run.livingEnemyPositions.find(enemy => enemy.id === bossId);
+      expect(boss, 'same living Room10 boss').toBeTruthy();
+      return boss;
+    };
+    const inBossRange = frame => {
+      const boss = currentBoss(frame);
+      // Live player size32 and boss size74 (top-left coordinates -> centers).
+      return Math.hypot(
+        frame.run.playerX + 16 - (boss.x + 37),
+        frame.run.playerY + 16 - (boss.y + 37),
+      ) <= 72;
+    };
+    const hasCurrentBossWarning = frame => {
+      currentBoss(frame);
+      return frame.run.effects.some(id => matchesWarning(id));
+    };
+    const towardBossZ = frame => {
+      const boss = currentBoss(frame);
+      // For Room10's 24x32 map, player top-left Y = 604 + 40*wallZ.
+      const target = Math.max(2.5, Math.min(13, (boss.y + 37 - 16 - 604) / 40));
+      expect(Math.abs(target-frame.wall.playerZ), 'central lane cannot close boss range by another 0.55 step').toBeGreaterThan(0.275);
+      return target;
+    };
+    receipt.approachInitial = await moveWallPlayer(page, room, key, 7.5, 'playerZ');
+    receipt.approach = inBossRange(receipt.approachInitial) || hasCurrentBossWarning(receipt.approachInitial)
+      ? receipt.approachInitial
+      : await moveWallPlayer(page, room, key, towardBossZ, 'playerZ', frame => inBossRange(frame) || hasCurrentBossWarning(frame));
+    expect(inBossRange(receipt.approach) || hasCurrentBossWarning(receipt.approach)).toBe(true);
+
   } else {
     // Room11's central chest and shrine are not a path; remain near the lower lane.
     await moveWallPlayer(page, room, key, baseline.wall.playerX + 2.5, 'playerX');
     await moveWallPlayer(page, room, key, 8.5, 'playerZ');
   }
   const combat = await wallFrame(page, room);
-  const hasWarning = frame => frame.run.livingEnemies > 0 && frame.run.effects.some(id => room === 10
-    ? id.startsWith('telegraph-room10-range-')
-    : id.startsWith('telegraph-') || id.startsWith('mage-cast-'));
-  await expect.poll(async () => {
-    const frame = await wallFrame(page, room);
-    return frame.wall.key === key && hasWarning(frame);
-  }, { timeout: 8_000, intervals: [60, 100, 200] }).toBe(true);
-  receipt.warning = await captureWallFrame(page, testInfo, room, 'warning', key);
-  // A transient warning may vanish during capture; original image must be reviewed.
-  expect(hasWarning(receipt.warning.before)).toBe(true);
+
+  // Wait once for a current submitted render containing the actual warning.
+  // Never poll state and then separately capture an already expired warning.
+  const renderedWarning = await page.evaluate(({ floor, key }) =>
+    window.__dungeonVeilCaptureChapterWarningFrame?.({ floor, key, timeoutMs: 8_000 }),
+    { floor: room, key });
+  expect(renderedWarning, 'actual warning render captured within 8s').toBeTruthy();
+  const { pngDataUrl, ...warningProof } = renderedWarning;
+  expect(warningProof.floor).toBe(room);
+  expect(warningProof.key).toBe(key);
+  expect(warningProof.run.floor).toBe(room);
+  expect(warningProof.run.status).toBe('playing');
+  expect(warningProof.run.livingEnemies).toBeGreaterThan(0);
+  expect(warningProof.run.livingEnemyIds.length).toBe(warningProof.run.livingEnemies);
+  expect(warningProof.actorIds.length).toBeGreaterThan(0);
+  const runtimeActorIds = combat.run.livingEnemyPositions.map(enemy => enemy.id);
+  expect(warningProof.actorIds.every(id => warningProof.run.livingEnemyIds.includes(id)
+    && runtimeActorIds.includes(id))).toBe(true);
+  if (room === 10) expect(warningProof.actorIds).toContain(bossId);
+  expect(warningProof.effectIds.length).toBeGreaterThan(0);
+  expect(warningProof.effectIds.every(id => {
+    const owners = warningProof.run.livingEnemyIds.filter(actorId => id.endsWith('-' + actorId));
+    return matchesWarning(id) && warningProof.run.effects.includes(id)
+      && owners.length === 1 && warningProof.actorIds.includes(owners[0]);
+  })).toBe(true);
+  expect(Number.isInteger(warningProof.frame) && warningProof.frame > 0).toBe(true);
+  expect(Number.isFinite(warningProof.renderedAt) && warningProof.renderedAt > 0).toBe(true);
+  expect(warningProof.width).toBe(baseline.canvas.width);
+  expect(warningProof.height).toBe(baseline.canvas.height);
+  expect(pngDataUrl).toMatch(/^data:image\/png;base64,/);
+  const warningPng = Buffer.from(pngDataUrl.slice('data:image/png;base64,'.length), 'base64');
+  expect(warningPng.length).toBeGreaterThan(24);
+  expect(warningPng.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  expect(warningPng.readUInt32BE(16)).toBe(warningProof.width);
+  expect(warningPng.readUInt32BE(20)).toBe(warningProof.height);
+  await testInfo.attach(`room-${room}-wall-warning.png`, { body: warningPng, contentType: 'image/png' });
+  // Supplemental full-page context is not represented as the same warning frame.
+  const context = await captureWallFrame(page, testInfo, room, 'warning-context', key);
+  receipt.warning = { render: warningProof, sha256: createHash('sha256').update(warningPng).digest('hex'), context };
   await expect.poll(async () => {
     const frame = await wallFrame(page, room);
     return frame.wall.key === key && frame.run.playerLastAttackTime > combat.run.playerLastAttackTime

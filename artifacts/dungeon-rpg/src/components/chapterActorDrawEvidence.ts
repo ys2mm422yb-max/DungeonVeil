@@ -124,5 +124,5 @@ export function installChapterActorDrawEvidence(readLive: () => Live | null, tar
     target.removeEventListener('dungeon-veil-orientation-blocked', reset);
     if (target.__dungeonVeilChapterActorDrawEvidence === sample) delete target.__dungeonVeilChapterActorDrawEvidence;
   };
-  return { prepare, finish, dispose };
+  return { prepare, finish, sample, dispose };
 }
