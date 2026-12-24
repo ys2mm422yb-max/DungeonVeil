@@ -13,6 +13,10 @@ export function installRoomReadyFailureGuard(): void {
 
   window.addEventListener('dungeon-veil-room-preparing', event => {
     const detail = (event as CustomEvent<RoomLifecycleDetail>).detail;
+    // The global orientation blocker also runs outside an actual dungeon room
+    // (for example WorldBoss and menus). Keep the orientation event for input
+    // and simulation guards, but do not manufacture a room lifecycle at floor 0.
+    if (detail?.key === 'orientation:blocked' && !document.documentElement.dataset.dungeonVeilRoomBuildState) return;
     document.documentElement.dataset.dungeonVeilRoomBuildState = 'preparing';
     document.documentElement.dataset.dungeonVeilRoomBuildFloor = String(detail?.floor ?? '');
   });

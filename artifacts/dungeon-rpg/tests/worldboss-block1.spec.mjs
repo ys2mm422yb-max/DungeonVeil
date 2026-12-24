@@ -81,7 +81,7 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
     }
   });
 
-  await page.goto(worldBossQaUrl(), { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  const orientationTraffic = await guardWorldBossQaTraffic(page); await page.goto(worldBossQaUrl(), { waitUntil: 'domcontentloaded', timeout: 60_000 });
   await expect(page.getByTestId('worldboss-visual-qa')).toBeVisible();
   await expect(page.getByTestId('worldboss-combat-band')).toBeVisible();
   const canvas = page.locator('canvas').first();
@@ -128,7 +128,7 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
   const dragonResponse = responses.find(item => item.url.includes('Dragon.fbx'));
   expect(dragonResponse.contentType.toLowerCase()).not.toContain('text/html');
 
-  const dashButton = page.getByTestId('run-dash-button');
+  const orientationProof = await test.step('active WorldBoss orientation freezes and resumes the same fight', () => beginWorldBossOrientation(page, testInfo, orientationTraffic)); const dashButton = page.getByTestId('run-dash-button');
   const dodgeBefore = await numericAttribute(diagnostics, 'data-player-last-dodge');
   await dashButton.click({ force: true });
   await expect.poll(() => numericAttribute(diagnostics, 'data-player-last-dodge'), {
@@ -173,10 +173,10 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
   await expect.poll(() => numericAttribute(diagnostics, 'data-joy-x')).toBe(0);
   await expect.poll(() => numericAttribute(diagnostics, 'data-joy-y')).toBe(0);
 
-  // Focused acceptance needs a screenshot of the actual active arena, not
-  // a result screen over a still-painted canvas. Keep the historical final
-  // paint check and attachment below unchanged for every run.
-  if (process.env.DUNGEON_VEIL_FOCUSED_EVIDENCE === '1') {
+  // The orientation receipt uses the same real active-arena screenshot as
+  // focused acceptance, without a second capture. The historical final paint
+  // check and attachment below stay unchanged for every run.
+  {
     async function activeSnapshot() {
       const probe = await movementProbeSnapshot(page);
       expect(probe?.status).toBe('playing');
@@ -187,14 +187,14 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
       await expect(page.getByTestId('worldboss-dragon-load-error')).toHaveCount(0);
       return probe;
     }
-    const before = await activeSnapshot();
+    const orientationAfter = await orientationProof.afterActions(startX, startY); const before = await activeSnapshot();
     const activeImage = await page.screenshot({ fullPage: false });
     const after = await activeSnapshot();
-    await testInfo.attach('worldboss-block1-active.png', { body: activeImage, contentType: 'image/png' });
+    await orientationProof.finish(orientationAfter, activeImage); if (process.env.DUNGEON_VEIL_FOCUSED_EVIDENCE === '1') { await testInfo.attach('worldboss-block1-active.png', { body: activeImage, contentType: 'image/png' });
     await testInfo.attach('worldboss-block1-active.json', {
       body: Buffer.from(JSON.stringify({version:1, before, after, sha256:createHash('sha256').update(activeImage).digest('hex')})),
       contentType: 'application/json',
-    });
+    }); }
   }
 
   await expect(page.getByTestId('worldboss-dragon-load-error')).toHaveCount(0);
@@ -203,7 +203,7 @@ test('world boss loads the original FBX and accepts movement plus dash', async (
     body: await page.screenshot({ fullPage: false }),
     contentType: 'image/png',
   });
-  expect(runtimeErrors, runtimeErrors.join('\n')).toEqual([]);
+  expect(orientationTraffic.unexpected).toEqual([]); expect(runtimeErrors, runtimeErrors.join('\n')).toEqual([]);
 });
 
 test('world boss movement probe crosses the former invisible phone clamp', async ({ page }, testInfo) => {
@@ -299,3 +299,206 @@ test('mobile landscape blocks gameplay and the same portrait fight resumes', asy
   expect(resumed.hp).toBe(before.hp);
   expect(resumed.orientation).toBe('portrait');
 });
+
+
+// The historical landscape test above uses runtime-duo intentionally for Duo
+// coverage. This subjourney uses only the already-mounted genuine WorldBoss
+// VisualQa battle from the original FBX/load/movement/dash test. Its synthetic
+// event has no account/reservation authority. Keep all four original test IDs.
+async function guardWorldBossQaTraffic(page) {
+  const origin = new URL(worldBossQaUrl()).origin;
+  const unexpected = [];
+  const allowlistedPublicFontRequests = [];
+  await page.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const readOnly = request.method() === 'GET' || request.method() === 'HEAD';
+    if (readOnly && (url.origin === origin || url.protocol === 'data:' || (url.protocol === 'blob:' && url.origin === origin))) return route.continue();
+    // Preserve the original portrait/FBX evidence typography. These public GETs
+    // are not backend calls; do not mock or replace the original font assets.
+    if (readOnly && url.protocol === 'https:' && ['fonts.googleapis.com', 'fonts.gstatic.com'].includes(url.hostname)) {
+      allowlistedPublicFontRequests.push(url.hostname);
+      return route.continue();
+    }
+    unexpected.push({ method: request.method(), origin: url.origin, path: url.pathname });
+    return route.abort();
+  });
+  return { unexpected, allowlistedPublicFontRequests };
+}
+
+async function beginWorldBossOrientation(page, testInfo, traffic) {
+  const root = page.getByTestId('worldboss-battle-root');
+  const blocker = page.getByTestId('portrait-orientation-blocker');
+  const size = page.viewportSize();
+  expect(size && size.height > size.width).toBe(true);
+  await expect(page.getByTestId('worldboss-visual-qa')).toBeVisible();
+  await expect(root).toBeVisible();
+  // Read-only probe.snapshot(): never reset, setInput, or make the boss passive.
+  const mount = await root.elementHandle();
+  expect(mount).not.toBeNull();
+  await page.evaluate(node => {
+    const point = element => {
+      if (!element) return null;
+      const box = element.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    };
+    const events = [];
+    const record = event => {
+      events.push({ type: event.type, trusted: event.isTrusted, pointerType: event.pointerType, target: event.target?.closest?.('[data-testid]')?.dataset.testid ?? null });
+    };
+    window.addEventListener('pointerdown', record, true);
+    window.addEventListener('pointerup', record, true);
+    const snapshot = () => {
+      const battle = document.querySelector('[data-testid="worldboss-battle-root"]');
+      const hud = document.querySelector('[data-testid="worldboss-compact-status"]');
+      const diag = document.querySelector('[data-testid="worldboss-runtime-diagnostics"]');
+      const block = document.querySelector('[data-testid="portrait-orientation-blocker"]');
+      const stick = document.querySelector('[data-testid="run-joystick"]');
+      const dodge = document.querySelector('[data-testid="run-dash-button"]');
+      const timer = [...(hud?.querySelectorAll('*') ?? [])].map(element => element.textContent.trim()).find(text => /^\d+s$/.test(text));
+      const hit = pt => !!pt && !!block?.contains(document.elementFromPoint(pt.x, pt.y));
+      const stickPoint = point(stick), dashPoint = point(dodge);
+      const result = [...(battle?.querySelectorAll('div') ?? [])].some(element => /^(ERGEBNIS|RESULT|SCHADEN WIRD ÜBERTRAGEN|SUBMITTING DAMAGE)$/.test(element.textContent.trim()));
+      return {
+        at: performance.now(), sameMount: battle === node, orientation: document.documentElement.dataset.dungeonVeilOrientation,
+        inert: document.getElementById('root')?.inert === true,
+        roomBuildState: document.documentElement.dataset.dungeonVeilRoomBuildState ?? null,
+        roomBuildFloor: document.documentElement.dataset.dungeonVeilRoomBuildFloor ?? null,
+        blockerVisible: !!block && getComputedStyle(block).display !== 'none' && block.getBoundingClientRect().width > 0,
+        seconds: timer ? Number(timer.slice(0, -1)) : null,
+        probe: window.__dungeonVeilWorldBossMovementProbe?.snapshot(),
+        bossHp: diag?.dataset.bossHp ?? null, lastDodge: diag?.dataset.playerLastDodge ?? null,
+        joyX: diag?.dataset.joyX ?? null, joyY: diag?.dataset.joyY ?? null,
+        stickPoint, dashPoint, blockedStick: hit(stickPoint), blockedDash: hit(dashPoint),
+        ready: diag?.dataset.dragonLoadState === 'ready', controls: !!stick && !!dodge,
+        loading: !!document.querySelector('[data-testid="worldboss-dragon-loading"]'),
+        loadError: !!document.querySelector('[data-testid="worldboss-dragon-load-error"]'), result,
+        events: events.slice(-24),
+      };
+    };
+    const ready = () => { window.__worldBossOrientationBoundary = snapshot(); };
+    window.addEventListener('dungeon-veil-orientation-ready', ready);
+    window.__worldBossOrientationSnapshot = snapshot;
+    window.__worldBossOrientationCleanup = () => {
+      window.removeEventListener('pointerdown', record, true);
+      window.removeEventListener('pointerup', record, true);
+      window.removeEventListener('dungeon-veil-orientation-ready', ready);
+      delete window.__worldBossOrientationSnapshot;
+      delete window.__worldBossOrientationBoundary;
+      delete window.__worldBossOrientationCleanup;
+    };
+  }, mount);
+  const snapshot = () => page.evaluate(() => window.__worldBossOrientationSnapshot());
+  const twoFrames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const active = state => {
+    // This fresh WorldBoss route never owns a dungeon room. The global
+    // blocker must not create a Room 0 preparing marker at any sample.
+    expect(state.roomBuildState ?? '').toBe('');
+    expect(state.roomBuildFloor ?? '').toBe('');
+    expect(state.sameMount).toBe(true);
+    expect(state.probe?.status).toBe('playing');
+    expect(state.probe?.hp).toBeGreaterThan(0);
+    expect(Number.isFinite(state.probe?.x) && Number.isFinite(state.probe?.y)).toBe(true);
+    expect(state.lastDodge).not.toBeNull();
+    expect(Number(state.bossHp)).toBeGreaterThan(0);
+    expect(state.seconds).toBeGreaterThan(0);
+    expect(state.seconds).toBeLessThan(150);
+    expect(state.ready && state.controls && !state.loading && !state.loadError && !state.result).toBe(true);
+  };
+  const neutral = state => {
+    expect(state.joyX).not.toBeNull(); expect(state.joyY).not.toBeNull();
+    expect(Number(state.joyX)).toBe(0); expect(Number(state.joyY)).toBe(0);
+  };
+  const frozen = (baseline, state) => {
+    active(state);
+    expect(state.orientation).toBe('blocked');
+    expect(state.inert && state.blockerVisible && state.blockedStick && state.blockedDash).toBe(true);
+    expect(state.seconds).toBe(baseline.seconds);
+    expect(state.probe.hp).toBe(baseline.probe.hp);
+    expect(state.bossHp).toBe(baseline.bossHp);
+    expect(Math.abs(state.probe.x - baseline.probe.x)).toBeLessThanOrEqual(0.001);
+    expect(Math.abs(state.probe.y - baseline.probe.y)).toBeLessThanOrEqual(0.001);
+    expect(state.lastDodge).toBe(baseline.lastDodge);
+    neutral(state);
+  };
+  const sha256 = image => createHash('sha256').update(image).digest('hex');
+  try {
+    // The original case proved ready FBX geometry; rotate while health remains
+    // available. The original dash/movement actions below will prove resumption.
+    await expect.poll(async () => (await snapshot()).seconds ?? 150, { timeout: 3_000 }).toBeLessThan(150);
+    const before = await snapshot(); active(before); neutral(before);
+    expect(before.orientation).toBe('portrait'); expect(before.inert || before.blockerVisible).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem('dungeon-veil-supabase-session-v1'))).toBeNull();
+    expect(page.context().serviceWorkers()).toHaveLength(0);
+    await page.setViewportSize({ width: size.height, height: size.width });
+    await expect(blocker).toBeVisible({ timeout: 5_000 });
+    await expect(blocker).toContainText(/GERÄT BITTE DREHEN|ROTATE YOUR DEVICE/i);
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilOrientation), { timeout: 5_000 }).toBe('blocked');
+    // Diagnostics publish every 50ms. Wait one bounded real publication
+    // interval after the gate so a last legitimate portrait hit cannot make
+    // the blocked baseline stale (two RAFs alone can be <50ms).
+    const blockedAt = await page.evaluate(() => performance.now());
+    await page.waitForFunction(at => performance.now() - at >= 70, blockedAt, { polling: 'raf', timeout: 1_500 });
+    await twoFrames();
+    const blocked = await snapshot(); frozen(blocked, blocked);
+    expect(blocked.stickPoint && blocked.dashPoint).toBeTruthy();
+    await page.touchscreen.tap(blocked.stickPoint.x, blocked.stickPoint.y);
+    await page.touchscreen.tap(blocked.dashPoint.x, blocked.dashPoint.y);
+    await page.waitForTimeout(2_200); // >=2 HUD seconds: avoid a false pass from rounding.
+    await twoFrames();
+    const held = await snapshot();
+    expect(held.at - blocked.at).toBeGreaterThanOrEqual(2_200);
+    frozen(blocked, held);
+    const blockedTouches = held.events.slice(blocked.events.length).filter(event => event.type === 'pointerdown' && event.trusted && event.pointerType === 'touch' && event.target === 'portrait-orientation-blocker');
+    expect(blockedTouches).toHaveLength(2);
+    const blockedImage = await page.screenshot({ fullPage: false, timeout: 10_000 });
+    const blockedAfterImage = await snapshot(); frozen(blocked, blockedAfterImage);
+    await testInfo.attach('worldboss-orientation-blocked.png', { body: blockedImage, contentType: 'image/png' });
+
+    await page.setViewportSize(size);
+    await expect(blocker).toBeHidden({ timeout: 5_000 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilOrientation), { timeout: 5_000 }).toBe('portrait');
+    const boundary = await page.evaluate(() => window.__worldBossOrientationBoundary);
+    expect(boundary).toBeTruthy(); active(boundary); neutral(boundary);
+    expect(boundary.orientation).toBe('portrait'); expect(boundary.inert || boundary.blockerVisible).toBe(false);
+    expect(boundary.seconds).toBe(blocked.seconds);
+    expect(boundary.probe.hp).toBe(blocked.probe.hp);
+    expect(boundary.bossHp).toBe(blocked.bossHp);
+    await twoFrames();
+    const resumed = await snapshot(); active(resumed); neutral(resumed);
+    // Legitimate time may elapse during compositor/viewport recovery. Account
+    // only for that measured post-ready wall time (+250ms HUD paint cadence).
+    expect(resumed.seconds).toBeLessThanOrEqual(boundary.seconds);
+    expect(boundary.seconds - resumed.seconds).toBeLessThanOrEqual(Math.ceil((resumed.at - boundary.at + 250) / 1000));
+
+    return {
+      async afterActions(startX, startY) {
+        await expect.poll(async () => (await snapshot()).seconds, { timeout: 3_000 }).toBeLessThan(boundary.seconds);
+        const after = await snapshot(); active(after); neutral(after);
+        expect(after.orientation).toBe('portrait'); expect(after.inert || after.blockerVisible).toBe(false);
+        expect(Number(after.lastDodge)).toBeGreaterThan(Number(resumed.lastDodge));
+        expect(Math.hypot(after.probe.x - startX, after.probe.y - startY)).toBeGreaterThan(4);
+        return after;
+      },
+      async finish(after, resumedImage) {
+        const afterImage = await snapshot(); active(afterImage);
+        expect(traffic.unexpected).toEqual([]);
+        // Reuse the one existing active-arena capture, not a second screenshot.
+        const resumedAttachment = process.env.DUNGEON_VEIL_FOCUSED_EVIDENCE === '1' ? 'worldboss-block1-active.png' : 'worldboss-orientation-resumed.png';
+        if (resumedAttachment === 'worldboss-orientation-resumed.png') await testInfo.attach(resumedAttachment, { body: resumedImage, contentType: 'image/png' });
+        await testInfo.attach('worldboss-orientation.json', {
+          body: Buffer.from(JSON.stringify({ version: 1, scope: 'WorldBossVisualQa synthetic event; no reservation, server or native device proof', viewport: size, before, blocked, held, blockedAfterImage, boundary, resumed, after, afterImage,
+            input: 'original forced trusted mouse dash and synthetic joystick PointerEvents; blocked trusted touch taps hit the real blocker', resumedAttachment,
+            sha256: { blocked: sha256(blockedImage), resumed: sha256(resumedImage) }, traffic })),
+          contentType: 'application/json',
+        });
+        await page.evaluate(() => window.__worldBossOrientationCleanup?.());
+        await mount.dispose();
+      },
+    };
+  } catch (error) {
+    await page.evaluate(() => window.__worldBossOrientationCleanup?.());
+    await mount.dispose();
+    throw error;
+  }
+}

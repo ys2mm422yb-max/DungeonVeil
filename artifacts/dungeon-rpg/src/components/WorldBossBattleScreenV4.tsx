@@ -10,6 +10,7 @@ import { VirtualJoystick } from './VirtualJoystick';
 import { ActionButtons } from './ActionButtons';
 import { WorldBossLiteStage } from './WorldBossLiteStage';
 import { clearWorldBossLoadFailure, getWorldBossLoadFailure } from './worldBossMobileVisual3D';
+import { bindWorldBossOrientationClock, createWorldBossOrientationClock, isWorldBossOrientationBlocked } from '../game/worldBossOrientationClock';
 
 const ATTEMPT_DURATION_MS = WORLD_BOSS_BALANCE_V4.timeLimitSeconds * 1000;
 const TIMER_PAINT_MS = 250;
@@ -134,7 +135,8 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
   const readyRef = useRef(false);
   const phaseRef = useRef<BattlePhase>('fighting');
   const loadErrorRef = useRef('');
-  const startRef = useRef(0);
+  const startRef = useRef<number | null>(null);
+  const combatClockRef = useRef(createWorldBossOrientationClock());
   const releaseRef = useRef(0);
   const initialBossHpRef = useRef<number>(WORLD_BOSS_BALANCE_V4.health);
   const [state, setState] = useState<GameState | null>(null);
@@ -175,13 +177,13 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
     }
     if (readyRef.current || loadErrorRef.current) return;
     readyRef.current = true;
-    startRef.current = 0;
+    startRef.current = null;
     const engine = engineRef.current;
     if (engine) {
       const now = performance.now();
       const boss = engine.state.enemies.find(enemy => enemy.enemyType === 'boss');
       if (boss) {
-        releaseRef.current = now + profile.combat.startDelayMs;
+        releaseRef.current = combatClockRef.current.sample(now).now + profile.combat.startDelayMs;
         boss.nextAttackTime = Math.max(boss.nextAttackTime, now + profile.combat.startDelayMs + 500);
         boss.spawnTime = now;
       }
@@ -202,6 +204,9 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
     let frame = 0;
     let lastPaint = 0;
     let lastStep = 0;
+    let orientationBoundary = false;
+    const combatClock = createWorldBossOrientationClock();
+    combatClockRef.current = combatClock;
     const engine = new GameEngine();
     const equipmentRuntime = createEquipmentRuntimeBalanceState();
     clearWorldBossLoadFailure();
@@ -211,7 +216,7 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
     engineRef.current = engine;
     finishedRef.current = false;
     readyRef.current = false;
-    startRef.current = 0;
+    startRef.current = null;
     releaseRef.current = 0;
     engine.onStateChange = () => {};
 
@@ -258,16 +263,39 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
       }
     };
 
+    const clearOrientationInput = () => {
+      engine.input = { joyX: 0, joyY: 0, attack: false, skill: false, dodge: false, interact: false };
+      window.dispatchEvent(new Event('dungeon-veil-reset-input'));
+    };
+    const unbindOrientation = bindWorldBossOrientationClock(combatClock, () => {
+      orientationBoundary = true;
+      clearOrientationInput();
+    });
+
     const tick = (time: number) => {
       if (disposed || finishedRef.current) return;
+      const combatTime = combatClock.sample(time);
+      if (combatTime.blocked) {
+        engine.lastTime = time;
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      if (orientationBoundary) {
+        orientationBoundary = false;
+        // Anchor simulation to a real RAF timestamp, never a later resize timestamp.
+        engine.lastTime = time;
+        lastStep = time;
+        frame = requestAnimationFrame(tick);
+        return;
+      }
       if (!readyRef.current || loadErrorRef.current) {
         engine.lastTime = time;
         frame = requestAnimationFrame(tick);
         return;
       }
-      if (!startRef.current) startRef.current = time;
+      if (startRef.current === null) startRef.current = combatTime.now;
       const stagedBoss = engine.state.enemies.find(enemy => enemy.enemyType === 'boss');
-      if (stagedBoss && releaseRef.current > 0 && time >= releaseRef.current) {
+      if (stagedBoss && releaseRef.current > 0 && combatTime.now >= releaseRef.current) {
         stagedBoss.speed = profile.combat.moveSpeed;
         releaseRef.current = 0;
       }
@@ -279,7 +307,7 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
         if (engine.state.effects.length > RAID_EFFECT_LIMIT) engine.state.effects.splice(0, engine.state.effects.length - RAID_EFFECT_LIMIT);
         if (engine.state.damageNumbers.length > RAID_DAMAGE_LIMIT) engine.state.damageNumbers.splice(0, engine.state.damageNumbers.length - RAID_DAMAGE_LIMIT);
       }
-      const remaining = Math.max(0, ATTEMPT_DURATION_MS - (time - startRef.current));
+      const remaining = Math.max(0, ATTEMPT_DURATION_MS - (combatTime.now - startRef.current));
       if (time - lastPaint >= TIMER_PAINT_MS) {
         lastPaint = time;
         setRemainingMs(remaining);
@@ -296,6 +324,7 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      unbindOrientation();
       equipmentRuntime.criticalDisposer?.();
       engine.input.joyX = 0;
       engine.input.joyY = 0;
@@ -320,7 +349,7 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
 
   const move = useCallback((x: number, y: number) => {
     const engine = engineRef.current;
-    if (!engine || !readyRef.current || phaseRef.current !== 'fighting' || loadErrorRef.current) return;
+    if (!engine || !readyRef.current || phaseRef.current !== 'fighting' || loadErrorRef.current || isWorldBossOrientationBlocked()) return;
     engine.state.status = 'playing';
     engine.input.joyX = Number.isFinite(x) ? Math.max(-1, Math.min(1, x)) : 0;
     engine.input.joyY = Number.isFinite(y) ? Math.max(-1, Math.min(1, y)) : 0;
@@ -328,7 +357,7 @@ function WorldBossAttemptScreen({ event, saveData, language, onClose, onBossUpda
 
   const dodge = useCallback(() => {
     const engine = engineRef.current;
-    if (!engine || !readyRef.current || phaseRef.current !== 'fighting' || loadErrorRef.current) return;
+    if (!engine || !readyRef.current || phaseRef.current !== 'fighting' || loadErrorRef.current || isWorldBossOrientationBlocked()) return;
     engine.state.status = 'playing';
     engine.input.dodge = true;
   }, []);
