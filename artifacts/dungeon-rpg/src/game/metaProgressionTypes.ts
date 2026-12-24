@@ -61,6 +61,8 @@ export type MetaProgression = {
   migrationCompensation: { gold: number; dust: number; copies: number };
   rewardLedger: string[];
   currentRunId: string;
+  huntRewardReceipt?: { runId: string; chapter: number; floors: number[] };
+  dailyRewardReceipt?: { date: string; taskIds: string[] };
 };
 export type MetaReward = { xp: number; dust: number; gold: number; rankBefore: number; rankAfter: number; item?: EquipmentId; duplicate?: boolean; source?: EquipmentDropSource; rarity?: EquipmentRarity };
 export type PendingEquipmentDrop = { item: EquipmentId; duplicate: boolean; source: EquipmentDropSource; rarity: EquipmentRarity };

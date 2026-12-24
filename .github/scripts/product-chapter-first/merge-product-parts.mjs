@@ -57,7 +57,7 @@ function enumerate(report,checkRuns){
      assert(typeof sp.title==='string'&&Number.isInteger(sp.line)&&Number.isInteger(sp.column),'missing case coordinates');
      const id=JSON.stringify([file,sp.id,test.projectName,sp.title,sp.line,sp.column]);assert(!out.has(id),'duplicate case');
      if(checkRuns){assert(Array.isArray(test.results)&&test.results.length===1,'missing result or retry');assert.equal(test.results[0].retry,0,'retry occurred');}
-     out.set(id,{file,title:sp.title,test});
+     out.set(id,{file,title:sp.title,line:sp.line,test});
     }
    }
    visit(s.suites??[]);
@@ -81,10 +81,31 @@ export function combine(canonical,first,rest,env=process.env){
  same([...frozen.values()].filter(x=>x.file===chapter).map(x=>x.title).sort(),CHAPTER_TITLES,'canonical tablet chapter scope drift');
  assert([...a.keys()].every(k=>!b.has(k)),'overlapping case sets');
  same([...a.keys(),...b.keys()].sort(),[...frozen.keys()].sort(),'missing/extra cases');
+ const platformOnly=x=>x.file==='solo-equipment-resume.spec.mjs'&&x.title==='Solo hunt resume and daily wallet receipt remain one-time';
+ assert([...frozen.values()].filter(platformOnly).length<=1,'duplicate platform-only Product case');
  const sum=k=>[first,rest].reduce((n,r)=>{assert(Number.isFinite(r.stats[k])&&r.stats[k]>=0,'invalid stats');return n+r.stats[k]},0);
  const statuses={expected:0,skipped:0,unexpected:0,flaky:0};
- for(const {test} of [...a.values(),...b.values()]){
-  assert(Object.hasOwn(statuses,test.status)&&test.status!=='skipped','invalid Product status');assert.equal(test.expectedStatus,'passed');if(test.status==='expected'){assert.equal(test.results[0].status,'passed');assert.deepEqual(test.results[0].errors,[],'expected case errors');}statuses[test.status]++;
+ for(const x of [...a.values(),...b.values()]){
+  const {test}=x, r=test.results[0];
+  assert(Object.hasOwn(statuses,test.status),'invalid Product status');
+  if(platformOnly(x)){
+   assert.equal(test.projectName,project,'wrong platform-only skip project');
+   assert.equal(test.expectedStatus,'skipped','platform-only expected status drift');
+   assert.equal(test.status,'skipped','platform-only execution status drift');
+   assert.equal(r.status,'skipped','platform-only result status drift');
+   assert.deepEqual(r.errors,[],'platform-only skip errors');
+   assert.deepEqual(r.attachments,[],'platform-only skip attachments');
+   assert.deepEqual(r.stdout,[],'platform-only skip stdout');
+   assert.deepEqual(r.stderr,[],'platform-only skip stderr');
+   assert(Array.isArray(test.annotations)&&test.annotations.length===1,'platform-only skip annotation drift');
+   const [ann]=test.annotations;
+   assert(ann.type==='skip'&&ann.description==='Focused Solo wallet causal journey','wrong platform-only skip reason');
+   assert(ann.location?.file?.endsWith('/artifacts/dungeon-rpg/tests/solo-equipment-resume.spec.mjs')&&ann.location.line===x.line+2&&ann.location.column===8,'wrong platform-only skip source');
+   same(r.annotations,test.annotations,'platform-only result annotations differ');
+  }else{
+   assert(test.status!=='skipped','invalid Product status');assert.equal(test.expectedStatus,'passed');if(test.status==='expected'){assert.equal(r.status,'passed');assert.deepEqual(r.errors,[],'expected case errors');}
+  }
+  statuses[test.status]++;
  }
  for(const [k,n] of Object.entries(statuses))assert.equal(sum(k),n,'status totals mismatch');
  const errors=[...first.errors,...rest.errors];
@@ -113,6 +134,17 @@ if(process.argv[2]==='--self-test'){
  const diff=clone(a);diff.config.workers=2;assert.throws(()=>combine(catalog,diff,b));
  const damaged=clone(a);damaged.suites[0].specs[0].tests[0].results=[];assert.throws(()=>combine(catalog,damaged,b));
  const phantom=clone(a);phantom.suites[0].specs[0].id='unlisted';assert.throws(()=>combine(catalog,phantom,b));
+ // Exercise the exact supported tablet-only catalog skip without relabeling it.
+ const validRest=clone(b),validCatalog=clone(catalog);
+ const skipAnnotation={type:'skip',description:'Focused Solo wallet causal journey',location:{file:'/runner/artifacts/dungeon-rpg/tests/solo-equipment-resume.spec.mjs',line:275,column:8}};
+ const skipCase={file:'solo-equipment-resume.spec.mjs',id:'platform-only-self-test',title:'Solo hunt resume and daily wallet receipt remain one-time',line:273,column:1,tests:[{projectName:project,expectedStatus:'skipped',status:'skipped',annotations:[skipAnnotation],results:[{retry:0,status:'skipped',errors:[],attachments:[],stdout:[],stderr:[],annotations:[skipAnnotation]}]}]};
+ validRest.suites.push({file:skipCase.file,specs:[skipCase]});validRest.stats.skipped++;
+ const listCase=clone(skipCase);Object.assign(listCase.tests[0],{expectedStatus:'passed',results:[],annotations:[]});
+ validCatalog.suites.push({file:listCase.file,specs:[listCase]});validCatalog.stats.skipped++;
+ const valid=combine(validCatalog,a,validRest);assert.equal(valid.stats.skipped,1);assert.equal(valid.stats.expected,46);assert.equal(valid.stats.unexpected,1);
+ const rejectSkip=(edit)=>{const rest=clone(validRest);edit(rest.suites.at(-1).specs[0].tests[0]);assert.throws(()=>combine(validCatalog,a,rest));};
+ rejectSkip(t=>t.expectedStatus='passed');rejectSkip(t=>t.results[0].retry=1);rejectSkip(t=>t.results[0].errors=['bad']);rejectSkip(t=>t.annotations[0].description='unrelated');rejectSkip(t=>t.results[0].annotations=[]);rejectSkip(t=>t.projectName='android-chromium');
+ const unrelated=clone(validRest),unrelatedCatalog=clone(validCatalog);unrelated.suites.at(-1).specs[0].title='unrelated';unrelatedCatalog.suites.at(-1).specs[0].title='unrelated';assert.throws(()=>combine(unrelatedCatalog,a,unrelated));
  console.log('5-rejection fixture plus overlapping case rejected; exact hosted red retained with 46 passes + 1 failure, all result attachments preserved.');
 }else if(process.argv.length>2){
  const [, ,c,a,b,out]=process.argv; const report=combine(read(c),read(a),read(b));fs.writeFileSync(out,JSON.stringify(report,null,2));
