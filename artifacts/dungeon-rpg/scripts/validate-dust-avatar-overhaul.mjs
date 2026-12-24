@@ -24,6 +24,22 @@ const baseAvatarIds = ['ranger', 'ember', 'frost', 'warden', 'sigil', 'veil', 'a
 const expandedAvatarIds = ['frost-skull', 'sentinel-helm', 'veil-crystal', 'boss-crown', 'void-phoenix'];
 const avatarIds = [...baseAvatarIds, ...expandedAvatarIds];
 
+// Rewards now couple authoritative Solo/daily wallet receipts to their dust in one save.
+// Keep the legacy non-Solo Hunt and relic grants and bind the actual caller, not an arbitrary matching string.
+const functionBody = (name, next) => {
+  const start = files.retention.indexOf('function ' + name + '(');
+  const end = files.retention.indexOf('function ' + next + '(', start + 1);
+  return start >= 0 && end > start ? files.retention.slice(start, end) : '';
+};
+const dailyGrant = functionBody('claimCompletedDailies', 'mutateProfile');
+const soloHuntGrant = functionBody('claimSoloHunt', 'handleRoomEntry');
+const dailyDustReceipt = dailyGrant.includes('if (paid.includes(task.id))')
+  && dailyGrant.includes('!isCanonicalDailyRewardDate(profile.daily.date) || profile.daily.date !== localDateKey()')
+  && /meta\.dailyRewardReceipt = \{ date: profile\.daily\.date, taskIds: \[\.\.\.paid, task\.id\] \};\s*meta\.dust \+= task\.reward;\s*saveMetaProgression\(meta\);/.test(dailyGrant);
+const soloHuntDustReceipt = soloHuntGrant.includes('meta.currentRunId !== schedule.runId')
+  && soloHuntGrant.includes('receipt.floors.includes(plan.floor)')
+  && /meta\.huntRewardReceipt = \{ runId: schedule\.runId, chapter: schedule\.chapter, floors: \[\.\.\.floors, plan\.floor\] \};\s*meta\.dust \+= amount;\s*saveMetaProgression\(meta\);/.test(soloHuntGrant);
+
 const checks = [
   [files.retention.includes('currencyVersion: 2'), 'retention profile has no versioned currency migration'],
   [files.retention.includes('if (parsed.currencyVersion !== 2)') && files.retention.includes('migrateLegacySigilsToDust(legacySigils)'), 'legacy sigils are not migrated 1:1 into dust'],
@@ -33,7 +49,7 @@ const checks = [
   [!files.retention.includes('profile.sigils +=') && !files.retention.includes('Schleier-Siegel'), 'run rewards still grant or name Veil Sigils'],
   [!files.quests.includes('profile.sigils') && !files.quests.includes("'Siegel'") && !files.quests.includes("'Sigils'"), 'quest board still exposes the removed sigil wallet'],
   [files.quests.includes('loadMetaProgression().dust') && files.quests.includes("'Schleierstaub'") && files.quests.includes("'Veil Dust'"), 'quest board does not display Veil Dust'],
-  [files.retention.includes('grantMetaDust(task.reward)') && files.retention.includes('grantMetaDust(huntReward)') && files.retention.includes('grantMetaDust(dustReward)'), 'daily, hunt or relic rewards do not all grant dust'],
+  [dailyDustReceipt && soloHuntDustReceipt && files.retention.includes('const earnedHunt = isHunt && (!engine.usesSoloEquipmentReconciliation || claimSoloHunt(engine, state, enemy, huntReward));') && files.retention.includes('if (!engine.usesSoloEquipmentReconciliation) grantMetaDust(huntReward)') && files.retention.includes('grantMetaDust(dustReward)'), 'daily, hunt or relic rewards do not all grant dust with the required receipt and legacy routing'],
   [files.worldBossMigration.includes('v_dust integer') && files.worldBossMigration.includes("'dust', v_dust") && files.worldBossReward.includes('meta.dust += dust'), 'world-boss rewards are not connected to Veil Dust'],
   [files.relics.includes('50 % mehr Schleierstaub') && files.relics.includes('50% more Veil Dust') && files.retention.includes("activeRelic === 'night-hunt-sigil' ? 1.5 : 1"), 'Night Hunt relic text and real dust multiplier disagree'],
   [files.economy.includes('dust: 120') && files.economy.includes('dust: 4200') && files.economy.includes('dust: 7200') && files.economy.includes('dust: 12500'), 'equipment upgrades do not contain the V4 rarity-based dust costs'],
