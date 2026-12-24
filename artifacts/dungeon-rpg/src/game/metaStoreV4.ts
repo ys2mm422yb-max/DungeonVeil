@@ -1,3 +1,4 @@
+import { DAILY_TASK_POOL } from './dailyQuests';
 import { redesignedEquipmentCombatModifiers } from './equipmentCombatV4';
 import { preserveLegacyLoadoutDeltaAnchor } from './saveManager';
 import { ACTIVE_EQUIPMENT, ACTIVE_EQUIPMENT_IDS, ACTIVE_EQUIPMENT_SLOTS, isActiveEquipmentId, legacyReplacementFor } from './equipmentRedesign';
@@ -35,6 +36,13 @@ export function xpForNextRank(rank: number) {
   return 1200 + Math.max(0, Math.floor(Number(rank) || 1) - 1) * 300;
 }
 
+// Canonical sortable calendar identity is shared with the payout path.
+export function isCanonicalDailyRewardDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    && Number.isFinite(Date.parse(value + 'T00:00:00Z'))
+    && new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) === value;
+}
+
 function normalizeV4(parsed: any): MetaProgression {
   const owned: MetaProgression['owned'] = {};
   for (const id of ACTIVE_EQUIPMENT_IDS) {
@@ -60,6 +68,17 @@ function normalizeV4(parsed: any): MetaProgression {
     ? parsed.cosmeticUnlocks.filter((value: unknown): value is EquipmentId => knownEquipmentId(value))
     : [];
 
+  const currentRunId = typeof parsed?.currentRunId === 'string' ? parsed.currentRunId : '';
+  const receipt = parsed?.huntRewardReceipt;
+  const huntRewardReceipt = receipt?.runId === currentRunId && currentRunId
+    && Number.isInteger(receipt.chapter) && receipt.chapter >= 1 && Array.isArray(receipt.floors)
+    ? { runId: currentRunId, chapter: receipt.chapter as number, floors: [...new Set<number>(receipt.floors.filter((floor: unknown): floor is number => Number.isInteger(floor) && Number(floor) >= 1 && Number(floor) <= 100))].slice(0, 5) }
+    : undefined;
+  const dailyReceipt = parsed?.dailyRewardReceipt;
+  const dailyRewardReceipt = isCanonicalDailyRewardDate(dailyReceipt?.date) && Array.isArray(dailyReceipt.taskIds)
+    ? { date: dailyReceipt.date as string, taskIds: [...new Set<string>(dailyReceipt.taskIds.filter((id: unknown): id is string =>
+      typeof id === 'string' && DAILY_TASK_POOL.some(task => task.id === id)))] }
+    : undefined;
   return {
     version: 4,
     rank: Math.max(1, Math.floor(numericProgressValue(parsed?.rank) || 1)),
@@ -75,7 +94,9 @@ function normalizeV4(parsed: any): MetaProgression {
       copies: numericProgressValue(parsed?.migrationCompensation?.copies),
     },
     rewardLedger: Array.isArray(parsed?.rewardLedger) ? parsed.rewardLedger.filter((key: unknown): key is string => typeof key === 'string').slice(-300) : [],
-    currentRunId: typeof parsed?.currentRunId === 'string' ? parsed.currentRunId : '',
+    currentRunId,
+    ...(huntRewardReceipt ? { huntRewardReceipt } : {}),
+    ...(dailyRewardReceipt ? { dailyRewardReceipt } : {}),
   };
 }
 
