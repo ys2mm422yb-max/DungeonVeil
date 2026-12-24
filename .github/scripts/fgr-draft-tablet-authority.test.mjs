@@ -20,6 +20,43 @@ test('ordinary full Draft head plan and current merge shard/join share exact aut
  assert.deepEqual(out[0],out[1]);assert.deepEqual(out[1],out[2]);
  assert.deepEqual(out[0],{checkout:merge,parents:[base,head],tree,run:'123',attempt:'1',number:42,selectorSha256:digest(raw(mk('fgr-plan').r))});
 });
+const bindingRecovery=a=>{
+ a.event.action='synchronize';
+ a.r.reasons=['explicit_full','binding_history_binding_full'];
+ a.r.binding_history={status:'binding',conclusions:['success','failure']};
+ return a;
+};
+test('recognized full Draft synchronize binding recovery uses fresh tablet authority across plan/shard/join',()=>{
+ for(const conclusion of ['action_required','cancelled','failure','stale','timed_out']){
+  const roles=['fgr-plan','tablet-fgr-pilot-shards','tablet-fgr-pilot-join'];
+  const cases=roles.map(role=>{const a=bindingRecovery(mk(role));a.r.binding_history.conclusions=['success',conclusion];return a;});
+  const out=cases.map(check);
+  assert.deepEqual(out[0],out[1]);assert.deepEqual(out[1],out[2]);
+  assert.deepEqual(out[0],{checkout:merge,parents:[base,head],tree,run:'123',attempt:'1',number:42,selectorSha256:digest(raw(cases[0].r))});
+ }
+});
+test('binding recovery fails closed for unknown, contradictory, stale or non-synchronize authority',()=>{
+ for(const mut of [
+  a=>delete a.event.action,
+  a=>a.event.action='opened',
+  a=>a.event.action='reopened',
+  a=>a.r.binding_history.status='unknown',
+  a=>a.r.binding_history.conclusions=['success','unknown','failure'],
+  a=>a.r.binding_history.conclusions=['success','unrecognized','failure'],
+  a=>a.r.binding_history.conclusions=['success'],
+  a=>a.r.binding_history.conclusions=[],
+  a=>a.r.reasons=['explicit_full'],
+  a=>a.r.reasons.push('adaptive_plan_invalid_full'),
+  a=>a.r.adaptive_plan.status='invalid',
+  a=>a.r.requested_mode='smoke',
+  a=>a.r.resolved_mode='focused',
+  a=>a.e.GITHUB_RUN_ATTEMPT='2',
+  a=>a.identity.parents.reverse(),
+  a=>a.identity.changedFiles=['other.txt'],
+ ]){
+  const a=bindingRecovery(mk('fgr-plan'));mut(a);assert.throws(()=>check(a));
+ }
+});
 const bad=[
  ['manual',a=>a.e.GITHUB_EVENT_NAME='workflow_dispatch'],
  ['other repo',a=>a.event.repository.full_name='other/repo'],
