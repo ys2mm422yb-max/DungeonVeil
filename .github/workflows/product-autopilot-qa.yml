@@ -102,7 +102,9 @@ jobs:
       - name: Validate repository evidence budgets
         run: node artifacts/dungeon-rpg/scripts/validate-evidence-budget-contracts.mjs
       - name: Verify product evidence file manifest
-        run: node artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs --self-test
+        run: |
+          node artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs --self-test
+          python3 artifacts/dungeon-rpg/scripts/verify-product-tablet-compaction.py artifacts/dungeon-rpg/scripts/compact-product-evidence-png.py artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs .github/workflows/product-autopilot-qa.yml
       - name: Verify armor restore temporal evidence packaging
         run: node artifacts/dungeon-rpg/scripts/prepare-armor-cloud-restore-evidence.mjs --self-test
       - name: Verify Guild Raid language evidence packaging
@@ -889,6 +891,7 @@ jobs:
           compression-level: 9
           path: artifacts/dungeon-rpg/test-results/full-game-results.json
       - name: Compact oversized Android tablet PNG evidence without changing pixels
+        id: product-tablet-extra-png
         if: steps.product-tests.outcome == 'success' && matrix.project == 'android-tablet-chromium'
         shell: bash
         run: |
@@ -903,19 +906,43 @@ jobs:
             echo "::warning::Optional extra PNG compaction is unavailable; the unchanged evidence budget still applies."
             exit 0
           fi
-          if ! timeout --signal=TERM --kill-after=5s 330s python3 "$compactor" "$root" "$((7 * 1024 * 1024))" \
+          guard_dir="$RUNNER_TEMP/dv-product-tablet-png-guard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -m 700 -- "$guard_dir"
+          marker="$guard_dir/uncertain"
+          set +e
+          timeout --signal=TERM --kill-after=5s 330s python3 "$compactor" "$root" "$((7 * 1024 * 1024))" \
               --project-budget-script artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs \
-              --budget-bytes "$((99 * 1024 * 1024))"; then
-            echo "::warning::Extra PNG compaction stopped; the unchanged evidence budget still applies."
+              --budget-bytes "$((99 * 1024 * 1024))" --guard-marker "$marker"
+          rc=$?
+          set -e
+          if [[ -e "$marker" || -L "$marker" ]]; then
+            echo "::error::Unverified tablet evidence mutation; successful evidence upload prohibited."
+            exit 1
           fi
+          if (( rc == 124 )); then
+            echo "::warning::Extra PNG compaction stopped before mutation or after verified completion; unchanged evidence budget applies."
+          elif (( rc != 0 )); then
+            exit "$rc"
+          fi
+      - name: Verify Product evidence mutation guard
+        id: product-tablet-guard
+        if: always() && steps.product-tests.outcome == 'success'
+        env:
+          OPTIONAL_OUTCOME: ${{ steps.product-tablet-extra-png.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$BROWSER_PROJECT" != android-tablet-chromium ]]; then exit 0; fi
+          marker="$RUNNER_TEMP/dv-product-tablet-png-guard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/uncertain"
+          test "$OPTIONAL_OUTCOME" = success
+          if [[ -e "$marker" || -L "$marker" ]]; then exit 1; fi
       - name: Generate deterministic evidence file manifest
-        if: steps.product-tests.outcome == 'success'
+        if: steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success'
         run: >-
           node artifacts/dungeon-rpg/scripts/create-product-evidence-file-manifest.mjs
           artifacts/dungeon-rpg/test-results
           artifacts/dungeon-rpg/test-results/product-evidence-file-manifest-${{ matrix.project }}.json
       - name: Enforce successful product evidence budget
-        if: steps.product-tests.outcome == 'success'
+        if: steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success'
         run: >-
           node artifacts/dungeon-rpg/scripts/assert-artifact-budget.mjs
           --manifest artifacts/dungeon-rpg/test-results/product-artifact-budget-manifest-${{ matrix.project }}.json
@@ -924,13 +951,13 @@ jobs:
           --label "product-success-${{ matrix.project }}"
           artifacts/dungeon-rpg/test-results/product-evidence-file-manifest-${{ matrix.project }}.json
       - name: Prove product evidence composition manifests exist
-        if: always() && steps.product-tests.outcome == 'success'
+        if: always() && steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success'
         run: |
           test -s artifacts/dungeon-rpg/test-results/product-evidence-file-manifest-${{ matrix.project }}.json
           test -s artifacts/dungeon-rpg/test-results/product-artifact-budget-manifest-${{ matrix.project }}.json
       - name: Upload product evidence composition manifests
         id: product-reuse-composition
-        if: always() && steps.product-tests.outcome == 'success'
+        if: always() && steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: product-autopilot-evidence-composition-${{ matrix.project }}
@@ -942,7 +969,7 @@ jobs:
             artifacts/dungeon-rpg/test-results/product-artifact-budget-manifest-${{ matrix.project }}.json
       - name: Upload successful portrait screenshots and review video
         id: product-reuse-original
-        if: steps.product-tests.outcome == 'success'
+        if: steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: product-autopilot-evidence-${{ matrix.project }}
@@ -975,7 +1002,7 @@ jobs:
             artifacts/dungeon-rpg/test-results/product-evidence-file-manifest-${{ matrix.project }}.json
       - name: Emit optional original Product Draft evidence descriptor
         id: product-reuse-emit
-        if: success() && steps.product-tests.outcome == 'success' && steps.product-reuse-inputs.outcome == 'success'
+        if: success() && steps.product-tests.outcome == 'success' && steps.product-tablet-guard.outcome == 'success' && steps.product-reuse-inputs.outcome == 'success'
         continue-on-error: true
         shell: bash
         env:
@@ -1062,7 +1089,17 @@ jobs:
           ASSURANCE_ARTIFACT_ID: ${{ steps.product-ready-commit.outputs.assurance_artifact_id }}
           ASSURANCE_ARTIFACT_SHA256: ${{ steps.product-ready-commit.outputs.assurance_artifact_sha256 }}
           ASSURANCE_RECEIPT_SHA256: ${{ steps.product-ready-commit.outputs.assurance_receipt_sha256 }}
-        run: python3 .github/scripts/product-reuse/terminal.py
+          TABLET_OPTIONAL_OUTCOME: ${{ steps.product-tablet-extra-png.outcome }}
+          TABLET_GUARD_OUTCOME: ${{ steps.product-tablet-guard.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$STOCK_OUTCOME" == success && "$BROWSER_PROJECT" == android-tablet-chromium ]]; then
+            marker="$RUNNER_TEMP/dv-product-tablet-png-guard-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/uncertain"
+            test "$TABLET_OPTIONAL_OUTCOME" = success
+            test "$TABLET_GUARD_OUTCOME" = success
+            if [[ -e "$marker" || -L "$marker" ]]; then exit 1; fi
+          fi
+          python3 .github/scripts/product-reuse/terminal.py
       - name: Check optional raw Product upload time after required terminal coverage
         id: product-fgr-raw-upload-budget
         if: success() && steps.product-terminal.outcome == 'success' && steps.product-fgr-raw-death.outcome == 'success' && steps.product-fgr-raw-death.outputs.source_root != ''
