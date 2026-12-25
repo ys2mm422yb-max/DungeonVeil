@@ -276,7 +276,98 @@ function engineWallPosition(frame, room, key) {
   return { playerX: (frame.run.playerX + 16) / 40 - width / 2 + 0.5,
     playerZ: (frame.run.playerY + 16) / 40 - height / 2 + 0.5 };
 }
+async function installFixedWallReleaseSession(page) {
+  const capture = await page.evaluateHandle(() => {
+    const arrows = new Set(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown']);
+    const movementKeys = new Set([...arrows,'KeyW','KeyS','KeyA','KeyD']);
+    const results = [];
+    const waiters = new Map();
+    const requested = new Set();
+    let armed = null;
+    let active = null;
+    let failed = false;
+    const cleanup = () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+    };
+    const cancel = () => {
+      failed = true;
+      armed = null;
+      active = null;
+      cleanup();
+      for (const resolve of waiters.values()) resolve(null);
+      waiters.clear();
+    };
+    const onDown = event => {
+      if (!movementKeys.has(event.code)) return;
+      if (!event.isTrusted || failed || !armed || active || armed.direction !== event.code || event.repeat || !event.defaultPrevented || results.length >= 20) return cancel();
+      active = armed;
+    };
+    const onUp = event => {
+      if (!movementKeys.has(event.code)) return;
+      if (!event.isTrusted || failed || !armed || !active || active !== armed || active.direction !== event.code || event.repeat || !event.defaultPrevented) return cancel();
+      const wall = window.__dungeonVeilWallEvidence?.();
+      const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+      const host = document.querySelector('[data-testid="run-three-host"]');
+      const canvas = host?.querySelector('canvas');
+      const rect = canvas?.getBoundingClientRect();
+      let perf = null;
+      try { perf = JSON.parse(localStorage.getItem('dungeon-veil-performance') || 'null'); } catch {}
+      const result = { ...active, frame: { wall, run, expected: host?.dataset.roomPaintExpectedKey, ready: host?.dataset.roomPaintReadyKey,
+        canvas: canvas && rect ? { width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height, dpr: devicePixelRatio } : null,
+        perf } };
+      armed = null;
+      active = null;
+      results.push(result);
+      const resolve = waiters.get(result.index);
+      if (resolve) {
+        waiters.delete(result.index);
+        resolve(result);
+      }
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    return {
+      arm(index, direction) {
+        if (failed || armed || active || !Number.isInteger(index) || index !== results.length || index !== requested.size || index >= 20 || !arrows.has(direction)) { cancel(); return false; }
+        armed = Object.freeze({index, direction});
+        return true;
+      },
+      async read(index, direction) {
+        if (failed || !Number.isInteger(index) || index !== requested.size || index >= 20 || !arrows.has(direction) || index > results.length || results.length > index + 1 || waiters.has(index) || (index === results.length && (armed?.index !== index || armed.direction !== direction))) { cancel(); return null; }
+        requested.add(index);
+        const result = results[index] || await new Promise(resolve => waiters.set(index, resolve));
+        if (failed || result?.index !== index || result.direction !== direction) { cancel(); return null; }
+        return result.frame;
+      },
+      close() {
+        const clean = !failed && !armed && !active && results.length === requested.size && waiters.size === 0;
+        cancel();
+        return clean;
+      },
+    };
+  });
+  return {
+    arm: (index, direction) => capture.evaluate((state, value) => state.arm(value.index, value.direction), {index, direction}),
+    receipt: (index, direction) => capture.evaluate((state, value) => state.read(value.index, value.direction), {index, direction}).catch(() => null),
+    async dispose() {
+      try { return await capture.evaluate(state => state.close()); }
+      finally { await capture.dispose(); }
+    },
+  };
+}
+
 async function moveWallPlayer(page, room, key, target, axis, initial) {
+  // Read-only transport setup precedes the timed travel, as in moveWallAway.
+  // One observer for all corrections, with no reset of the movement deadline.
+  const session = await installFixedWallReleaseSession(page);
+  let result, clean;
+  try { result = await moveWallPlayerBounded(page, room, key, target, axis, initial, session); }
+  finally { clean = await session.dispose(); }
+  expect(clean, 'exact fixed-axis trusted input session closed cleanly').toBe(true);
+  return result;
+}
+async function moveWallPlayerBounded(page, room, key, target, axis, initial, session) {
   // Fixed-axis travel: hold a genuine key while the browser observes first
   // entry into the original ±0.6 band. Host pulse roundtrips exhausted the
   // same six-second budget on tablet AWAY and return despite clear movement.
@@ -318,7 +409,8 @@ async function moveWallPlayer(page, room, key, target, axis, initial) {
     expect(sign*(target-start), 'rendered release agrees with actual direction').toBeGreaterThan(0.6);
     const direction = sign > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
       : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
-    const release = await installWallReleaseReceipt(page, direction);
+    expect(await session.arm(hold, direction), 'exact fixed-axis leg armed before trusted input').toBe(true);
+    const release = { receipt: session.receipt(hold, direction) };
     let observed;
     try {
       expect(performance.now(), 'bounded fixed-axis input deadline').toBeLessThan(deadline);
@@ -354,7 +446,7 @@ async function moveWallPlayer(page, room, key, target, axis, initial) {
       expect(sign*(frame.wall[axis]-target), 'fixed-axis input crossed target before correction').toBeGreaterThan(0.6);
       expect(sign*(actual[axis]-target), 'actual release crossed target before correction').toBeGreaterThan(0.6);
     } finally {
-      await disposeWallReleaseReceipt(release, observed);
+      if (observed) await observed.dispose();
     }
   }
   verify(frame);

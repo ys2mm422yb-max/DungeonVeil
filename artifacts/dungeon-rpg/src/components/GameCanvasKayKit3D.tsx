@@ -5,6 +5,7 @@ import { skillRank } from '../game/runSkills';
 import { CHAPTER_ROOMS } from '../game/chapterRun';
 import { RUN_CAMERA, updateRunCamera } from './RunCameraRig';
 import { loadKayKitRanger, PLAYER_DEATH_EVENT, type KayKitPlayerRig } from './kaykitPlayer3D';
+import { createLatestArmorRefresh } from './kaykitPlayerRigRefresh';
 import { buildKayKitDungeonRoom, preloadKayKitDungeonRoom } from './kaykitRoom3D';
 import { buildKayKitRoomTheme, preloadKayKitRoomTheme } from './kaykitRoomThemes3D';
 import { createKayKitEnemyVisual, updateKayKitEnemyVisual, type KayKitEnemyVisual } from './kaykitEnemy3D';
@@ -90,7 +91,6 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     let clock: any;
     let playerRig: KayKitPlayerRig | null = null;
     let GLTFLoaderCtor: any = null;
-    let playerRigGeneration = 0;
     let arrowPrototype: any = null;
     let roomRoot: any = null;
     let roomPaintRoot: any = null;
@@ -275,33 +275,63 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       else node.material?.dispose?.();
     });
 
-    const refreshEquippedPlayerRig = async () => {
-      if (disposed || !THREE || !GLTFLoaderCtor || !scene || !playerRig) return;
-      const equippedBody = resolveEquippedPlayerBody(loadMetaProgression().equipped.armor);
-      if (playerRig?.root.userData.equippedArmor === equippedBody.armorId
-        && playerRig.root.userData.equippedArmorFallback === equippedBody.usedFallback) return;
-
-      const generation = ++playerRigGeneration;
-      const nextRig = await loadKayKitRanger(THREE, GLTFLoaderCtor);
-      if (disposed || generation !== playerRigGeneration) {
-        nextRig.stop();
-        disposeObject(nextRig.root);
-        return;
-      }
-
-      nextRig.root.scale.setScalar(0.96);
-      scene.add(nextRig.root);
-      const previousRig = playerRig;
-      playerRig = nextRig;
-      arrowPrototype = nextRig.arrowPrototype;
-      host.dataset.equippedArmor = String(nextRig.root.userData.equippedArmor ?? 'ranger-cloak');
-      host.dataset.equippedArmorFallback = nextRig.root.userData.equippedArmorFallback ? 'true' : 'false';
-      previousRig?.stop();
-      if (previousRig?.root) {
-        scene.remove(previousRig.root);
-        disposeObject(previousRig.root);
-      }
+    const readRigArmor = (rig: KayKitPlayerRig) => ({
+      armorId: String(rig.root.userData.equippedArmor ?? ''),
+      usedFallback: Boolean(rig.root.userData.equippedArmorFallback),
+    });
+    const disposePlayerRig = (rig: KayKitPlayerRig) => {
+      // Same prior resource disposal semantics; stale unmounted loads never
+      // remove current rig. Ensure remaining cleanup even if one call throws.
+      try { if (scene && rig.root.parent === scene) scene.remove(rig.root); }
+      finally { try { rig.stop(); } finally { disposeObject(rig.root); } }
     };
+    const refreshEquippedPlayerRig = createLatestArmorRefresh<KayKitPlayerRig>({
+      available: () => !disposed && Boolean(THREE && GLTFLoaderCtor && scene && playerRig),
+      desired: () => resolveEquippedPlayerBody(loadMetaProgression().equipped.armor),
+      mounted: () => readRigArmor(playerRig!),
+      identify: rig => {
+        const identity = readRigArmor(rig);
+        const body = rig.root.getObjectByName('KayKitPlayerBody_' + identity.armorId);
+        let mesh = false;
+        body?.traverse((node: any) => { if ((node.isMesh || node.isSkinnedMesh) && node.geometry && node.material) mesh = true; });
+        return mesh ? identity : { armorId: '', usedFallback: true };
+      },
+      load: () => loadKayKitRanger(THREE, GLTFLoaderCtor),
+      discard: disposePlayerRig,
+      commit: nextRig => {
+        const previousRig = playerRig;
+        const previousArrow = arrowPrototype;
+        const previousArmor = host.dataset.equippedArmor;
+        const previousFallback = host.dataset.equippedArmorFallback;
+        try {
+          nextRig.root.scale.setScalar(0.96);
+          scene.add(nextRig.root);
+          if (nextRig.root.parent !== scene) throw new Error('Armor rig was not attached to current scene');
+          // No removal of previous rig before successful actual scene insertion
+          // and marker publication, all synchronous in the same event turn.
+          host.dataset.equippedArmor = String(nextRig.root.userData.equippedArmor);
+          host.dataset.equippedArmorFallback = nextRig.root.userData.equippedArmorFallback ? 'true' : 'false';
+          playerRig = nextRig;
+          arrowPrototype = nextRig.arrowPrototype;
+        } catch (error) {
+          playerRig = previousRig;
+          arrowPrototype = previousArrow;
+          try {
+            if (previousArmor === undefined) delete host.dataset.equippedArmor;
+            else host.dataset.equippedArmor = previousArmor;
+            if (previousFallback === undefined) delete host.dataset.equippedArmorFallback;
+            else host.dataset.equippedArmorFallback = previousFallback;
+          } catch (rollbackError) {
+            throw new AggregateError([error, rollbackError], 'Armor scene publication and marker rollback failed');
+          }
+          // Helper discards uncommitted nextRig, including a partially attached root.
+          throw error;
+        }
+        return previousRig;
+      },
+      retire: disposePlayerRig,
+      report: error => console.error('KayKit equipped armor refresh failed after bounded recovery', error),
+    });
 
     const buildRoom = (state: GameState) => {
       const key = runRoomPaintKey(state);

@@ -81,9 +81,19 @@ assert(productJourney.includes("toHaveAttribute('data-equipped-armor', 'ash-armo
   && productJourney.includes("new Event('dungeon-veil-cloud-save-restored')"), 'four-device product journey does not cover immediate, reload, cloud-restore and canonical default armor appearances');
 assert(productJourney.includes("sessionStorage.getItem(seedMarker) === '1'")
   && productJourney.includes("sessionStorage.setItem(seedMarker, '1')"), 'four-device product journey reseeds and erases persisted run state during reload');
-assert(runCanvas.includes('generation !== playerRigGeneration')
-  && runCanvas.includes('scene.remove(previousRig.root)')
-  && runCanvas.includes('disposeObject(previousRig.root)'), 'active run renderer does not replace the visible rig safely');
+const refreshSource = read('src/components/kaykitPlayerRigRefresh.ts');
+assert(runCanvas.includes('createLatestArmorRefresh<KayKitPlayerRig>') &&
+  runCanvas.includes("getObjectByName('KayKitPlayerBody_'") &&
+  runCanvas.includes('nextRig.root.parent !== scene') &&
+  runCanvas.includes('retire: disposePlayerRig') &&
+  runCanvas.includes('scene.remove(rig.root)') &&
+  runCanvas.includes('disposeObject(rig.root)') &&
+  refreshSource.includes('generation === captured.generation') &&
+  refreshSource.includes('same(cb.desired(), target)') &&
+  refreshSource.includes('same(cb.identify(pendingRig), target)') &&
+  refreshSource.includes('if (previous !== null) cb.retire(previous)'),
+  'active run renderer replacement lacks current named body and exact generation/retirement guards');
+await import('../tests/kaykit-player-rig-refresh.contract.mjs');
 assert(cloud.includes('equipmentProgressWeight') && store.includes('equipped'), 'equipped armor persistence is not represented in the saved progression contract');
 
 const requiredModels = [

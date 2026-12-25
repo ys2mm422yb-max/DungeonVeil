@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
 import { advanceUncoveredViewportWindow } from './viewport-uncovered-window-contract.mjs';
+import { proveBoundedArmorBodyRecovery } from './armor-bounded-body-recovery-runtime.mjs';
 
 const APP_URL = process.env.DUNGEON_VEIL_URL || 'https://ys2mm422yb-max.github.io/DungeonVeil/';
 const FIXTURE_SENTINEL = 'dungeon-veil-armor-restore-fixture-v1';
@@ -65,6 +66,7 @@ async function waitForStableUncoveredRoom(page) {
 
 test('cloud-restored armour keeps a visibly painted run frame', async ({ page }, testInfo) => {
   test.setTimeout(360_000);
+  const recoveryTestStarted = performance.now();
   await page.addInitScript(({ fixtureSentinel }) => {
     if (sessionStorage.getItem(fixtureSentinel) === 'seeded') {
       sessionStorage.setItem('dungeon-veil-runtime-evidence-v1', '1');
@@ -220,5 +222,8 @@ test('cloud-restored armour keeps a visibly painted run frame', async ({ page },
     path: `test-results/armor-cloud-restore-painted-${testInfo.project.name}.png`,
     fullPage: false,
   });
+  if (process.env.GITHUB_WORKFLOW === 'Product Autopilot QA') {
+    await proveBoundedArmorBodyRecovery(page, testInfo, APP_URL, recoveryTestStarted);
+  }
 });
 
