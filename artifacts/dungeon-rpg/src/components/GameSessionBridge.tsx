@@ -127,7 +127,10 @@ export function GameSessionBridge({
   useEffect(() => {
     if (!active) return;
     const engine = getEngineRef.current();
-    if (engine) restorePendingRoomGift(engine);
+    // Solo restores from the exact Continue checkpoint synchronously in the
+    // engine. Never re-read a possibly stale on-disk gift on an active remount.
+    // Retain the old legacy/non-Solo path unchanged.
+    if (engine && !engine.usesSoloEquipmentReconciliation) restorePendingRoomGift(engine);
   }, [active]);
 
   useEffect(() => {

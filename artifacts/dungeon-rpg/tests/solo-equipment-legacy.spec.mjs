@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
+import { installPendingGiftEvidence, captureSettledGift, forceRealPendingGiftWatchdogReload, assertSelectedGiftReload } from './solo-gift-hosted-evidence.mjs';
 
 // Captured from local test sessions of b655001c before equipment-version stamps
 // existed. The later room fixtures used accelerated combat, so their relative
@@ -18,8 +19,11 @@ for (const variant of variants) {
     expect(save).toMatchObject({ saveVersion: 5, floor: variant.floor, saveReason: variant.reason });
     expect(save.equipmentV4Applied).toBeUndefined();
     const errors = [];
+    let pendingReceipt,pendingTraffic;
+    if (variant.pending) test.setTimeout(240_000);
     page.on('pageerror', err => errors.push(err.message));
-    await page.addInitScript(({ save, meta }) => {
+    if (variant.pending) pendingTraffic = await installPendingGiftEvidence(page,{save,meta});
+    else await page.addInitScript(({ save, meta }) => {
       localStorage.setItem('dungeon-veil-language', 'de');
       localStorage.setItem('dungeon-veil-tutorial-completed-v1', '1');
       localStorage.setItem('dungeon-veil-meta', JSON.stringify(meta));
@@ -41,7 +45,11 @@ for (const variant of variants) {
       await expect(offer).toBeVisible({ timeout: 60_000 });
       const observed = await page.evaluate(() => window.__dungeonVeilRuntimeEvidence.snapshot());
       expect.soft(observed.maxHp, 'pending gift must not have applied the same worn gear again').toBe(hp);
-      await page.screenshot({ path: testInfo.outputPath('pending-gift.png'), scale: 'css' });
+      const initial = await captureSettledGift(page,testInfo,'pending-gift.png');
+      const ownerRecovery = process.env.GITHUB_WORKFLOW === 'Product Autopilot QA'
+        ? await forceRealPendingGiftWatchdogReload(page,testInfo,offer,save,{sameDocumentRecovery:true}) : null;
+      const recovery = await forceRealPendingGiftWatchdogReload(page,testInfo,offer,save);
+      pendingReceipt = {initial,ownerRecovery,recovery};
       key = (await offer.getAttribute('data-testid')).slice('gift-choice-'.length);
       // Stat gifts may change totals; the legacy snapshot must not. The runtime
       // reports the chosen rank, and the canonical deltas are asserted below.
@@ -55,11 +63,20 @@ for (const variant of variants) {
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.dungeonVeilRoomBuildState), { timeout: 60_000 }).toBe('ready');
     await expect(page.getByTestId('run-health-panel')).toContainText(`RAUM ${variant.floor}/100`);
     await page.screenshot({ path: testInfo.outputPath('resumed.png'), scale: 'css' });
+    if (variant.pending) {
+      const expectedTotals = {maxHp:hp,attack,defense,attackRange:560,floor:variant.floor,
+        runSkills:{...save.runSkills,[key]:1}};
+      const selected = await assertSelectedGiftReload(page,testInfo,expectedTotals);
+      await testInfo.attach('pending-gift-watchdog-reload-exactly-once', {
+        body:JSON.stringify({ ...pendingReceipt, selected, traffic:pendingTraffic }),contentType:'application/json'
+      });
+    }
     await page.getByTestId('run-pause-control').tap();
     await page.getByRole('button', { name: 'ZUM HAUPTMENÜ', exact: true }).tap();
     await expect(hud).toBeHidden();
     const result = await readTotals();
     expect(result).toMatchObject({ maxHp: hp, attack, defense, attackRange: 560, floor: variant.floor, runSkills: key ? { ...save.runSkills, [key]: 1 } : save.runSkills });
+    if (variant.pending) expect(pendingTraffic.unexpected).toEqual([]);
     expect(errors).toEqual([]);
   });
 }

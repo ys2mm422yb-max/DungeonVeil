@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronsRight,
@@ -21,10 +21,13 @@ import { UpgradeKey } from '../../i18n/translations';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { RUN_SKILL_DEFS, isFusionKey, isInstantGift, isMasteryGift, nextSkillRank } from '../../game/runSkills';
 
+import { createGiftChoiceLatch } from '../../game/soloGiftPresentation';
+
 interface Props {
   choices: UpgradeKey[];
   runSkills: Partial<Record<UpgradeKey, number>>;
-  onSelect: (choice: UpgradeKey) => void;
+  onSelect: (choice: UpgradeKey) => boolean | void;
+  canSelect?: () => boolean;
 }
 
 type CardStyle = {
@@ -62,9 +65,13 @@ const CARD_STYLES: Record<UpgradeKey, CardStyle> = {
 
 const roman = (rank: number) => rank === 1 ? 'I' : rank === 2 ? 'II' : rank === 3 ? 'III' : String(rank);
 
-export function LevelUpScreen({ choices, runSkills, onSelect }: Props) {
+export function LevelUpScreen({ choices, runSkills, onSelect, canSelect }: Props) {
   const { language } = useLanguage();
   const [selected, setSelected] = useState<UpgradeKey | null>(null);
+  const latchRef = useRef<ReturnType<typeof createGiftChoiceLatch<UpgradeKey, number>> | null>(null);
+  if (!latchRef.current) latchRef.current = createGiftChoiceLatch<UpgradeKey, number>(
+    (fn, ms) => window.setTimeout(fn, ms), id => window.clearTimeout(id));
+  useLayoutEffect(() => () => latchRef.current?.cancel(), []);
   const cards = useMemo(() => choices.map(key => {
     const style = CARD_STYLES[key];
     const rank = nextSkillRank(runSkills, key);
@@ -86,10 +93,10 @@ export function LevelUpScreen({ choices, runSkills, onSelect }: Props) {
   }), [choices, language, runSkills]);
 
   const choose = (key: UpgradeKey) => {
-    if (selected) return;
-    setSelected(key);
-    try { navigator.vibrate?.([18, 28, 42]); } catch {}
-    window.setTimeout(() => onSelect(key), 390);
+    latchRef.current?.choose(key, canSelect ?? (() => true), picked => {
+      setSelected(picked);
+      try { navigator.vibrate?.([18, 28, 42]); } catch {}
+    }, onSelect, () => setSelected(null));
   };
 
   return (
