@@ -19,6 +19,8 @@ import { CoopRunPersistenceBridge } from '../components/CoopRunPersistenceBridge
 import { GamePausePanel } from '../components/GamePausePanel';
 import { GameOverScreen, type GameOverScreenHandle } from '../components/screens/GameOverScreen';
 import { LevelUpScreen } from '../components/screens/LevelUpScreen';
+import { isRoomVeilPresented, useRoomVeilVisible } from '../components/GlobalLoadingLayer';
+import { canCommitSoloGift, soloGiftSelectionToken, currentSoloGiftRecoveryHost, type GiftGate, type GiftPaintReceipt, type GiftSelectionToken, isActiveSoloGiftRecoveryStatus, SOLO_GIFT_RECOVERY_PAINT_EVENT, type SoloGiftRecoveryPaintDetail } from '../game/soloGiftPresentation';
 import { LanguageSelectScreen } from '../components/screens/LanguageSelectScreen';
 import { MainMenuScreen } from '../components/screens/MainMenuScreen';
 import { RunNamePromptScreen } from '../components/screens/RunNamePromptScreen';
@@ -54,6 +56,17 @@ type UiState = 'lang_select' | 'main_menu' | 'run_name' | 'settings' | 'credits'
 type MoveVector = { x: number; y: number };
 type KeyState = { up: boolean; down: boolean; left: boolean; right: boolean };
 type PlayerDeathEventDetail = { dead?: boolean; gameState?: GameState; transitionStartedAt?: number };
+
+// Reading the existing renderer's confirmed canvas must not allocate a new GL
+// context for an unverified replacement. Both room keys must already match.
+function readSoloGiftPaint(key: string, expectedCanvas: HTMLCanvasElement | null) {
+  const host = document.querySelector<HTMLElement>('[data-testid="run-three-host"]');
+  const canvas = host?.querySelector('canvas') ?? null;
+  const matching = Boolean(key && expectedCanvas && canvas === expectedCanvas && host?.dataset.roomPaintReadyKey === key
+    && host?.dataset.roomPaintExpectedKey === key && canvas?.isConnected && canvas.width > 0 && canvas.height > 0);
+  const gl = matching ? canvas?.getContext('webgl2') : null;
+  return { canvas, healthy: Boolean(gl && !gl.isContextLost()) };
+}
 
 function normalizeMove({ x, y }: MoveVector): MoveVector {
   const length = Math.hypot(x, y);
@@ -230,11 +243,21 @@ export default function Game() {
   const pendingSoloEntryEngineRef = useRef<{engine: GameEngine; rejectedCanvases: WeakSet<HTMLCanvasElement>} | null>(null);
   const failedSoloGraphicsEntryRef = useRef(false);
   const [soloStageGeneration, setSoloStageGeneration] = useState(0);
+  const soloGiftPaintRef = useRef<GiftPaintReceipt<HTMLCanvasElement> | null>(null);
+  const soloGiftEpochRef = useRef(0);
+  const [, refreshSoloGiftPresentation] = useState(0);
+  const roomVeilVisible = useRoomVeilVisible();
+  const invalidateSoloGift = useCallback((retainPaint = false) => {
+    soloGiftEpochRef.current++;
+    if (!retainPaint) soloGiftPaintRef.current = null;
+    refreshSoloGiftPresentation(value => value + 1);
+  }, []);
   const clearPendingSoloEntry = useCallback(() => {
     pendingSoloEntryEngineRef.current = null;
     setSoloEntryPresentationHold(false);
   }, []);
   const enterSoloWaitingForPaint = useCallback((engine: GameEngine, enter: () => void) => {
+    invalidateSoloGift();
     failedSoloGraphicsEntryRef.current = false;
     const wasReady = roomVisualReadyRef.current;
     roomVisualReadyRef.current = false;
@@ -252,7 +275,7 @@ export default function Game() {
       roomVisualReadyRef.current = wasReady;
       throw error;
     }
-  }, [clearPendingSoloEntry]);
+  }, [clearPendingSoloEntry, invalidateSoloGift]);
   const soloRestartSequenceRef = useRef(0);
   const pendingSoloRestartKeyRef = useRef<{engine: GameEngine; key: string} | null>(null);
   const clearPendingSoloRestart = useCallback(() => {
@@ -266,6 +289,10 @@ export default function Game() {
   const [saveData, setSaveData] = useState<SaveData | null>(null);
   const [uiState, setUiState] = useState<UiState>(() => !hasChosen ? 'lang_select' : 'main_menu');
   const [runContext, setRunContext] = useState<RunContext>(() => createSoloRunContext());
+  const uiStateRef = useRef(uiState);
+  uiStateRef.current = uiState;
+  const startingRunRef = useRef(startingRun);
+  startingRunRef.current = startingRun;
   const runAudioCue = useDungeonRunAudio(uiState === 'game' && !isDuoRun(runContext) && (gameState?.status === 'playing' || gameState?.status === 'levelup'));
   const runContextRef = useRef(runContext);
   runContextRef.current = runContext;
@@ -273,6 +300,23 @@ export default function Game() {
     () => !isDuoRun(runContextRef.current) && isRunPortraitPresentationPending(),
     [],
   );
+  const readSoloGiftGate = useCallback((): GiftGate<HTMLCanvasElement> => {
+    const engine = engineRef.current;
+    const key = engine ? runRoomPaintKey(engine.state) : '';
+    const receipt = soloGiftPaintRef.current;
+    const paint = readSoloGiftPaint(key, receipt?.canvas ?? null);
+    return {
+      key, floor: engine?.state.floor ?? 0, buildFloor: Number(document.documentElement.dataset.dungeonVeilRoomBuildFloor || 0),
+      epoch: soloGiftEpochRef.current, status: engine?.state.status ?? '',
+      receipt, currentCanvas: paint.canvas, paintHealthy: paint.healthy,
+      roomReady: roomVisualReadyRef.current && document.documentElement.dataset.dungeonVeilRoomBuildState === 'ready',
+      pending: Boolean(pendingSoloEntryEngineRef.current || pendingSoloRestartKeyRef.current || failedSoloGraphicsEntryRef.current),
+      portraitPending: isSoloPortraitPending(),
+      loading: startingRunRef.current || isRoomVeilPresented() || document.documentElement.dataset.dungeonVeilRoomLoading === '1'
+        || Boolean(document.querySelector('[data-testid="run-room-loading-screen"], [data-testid="new-run-loading-screen"]')),
+      inGame: uiStateRef.current === 'game' && !isDuoRun(runContextRef.current),
+    };
+  }, [isSoloPortraitPending]);
   const [activeCoopLobby, setActiveCoopLobby] = useState<CoopLobbySnapshot | null>(null);
   const [remotePlayer, setRemotePlayer] = useState<CoopPlayerPresence | null>(null);
   const [coopStatus, setCoopStatus] = useState<CoopRealtimeStatus>('offline');
@@ -417,7 +461,7 @@ export default function Game() {
 
   useEffect(() => {
     const handleRendererLost = () => {
-      if (!isDuoRun(runContext)) markActiveRun(true);
+      if (!isDuoRun(runContext)) { invalidateSoloGift(); markActiveRun(true); }
       const lostCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="run-three-host"] canvas');
       if (lostCanvas) pendingSoloEntryEngineRef.current?.rejectedCanvases.add(lostCanvas);
       roomVisualReadyRef.current = false;
@@ -427,10 +471,16 @@ export default function Game() {
     };
     window.addEventListener('dungeon-veil-renderer-lost', handleRendererLost);
     return () => window.removeEventListener('dungeon-veil-renderer-lost', handleRendererLost);
-  }, [resetMovement, runContext, saveCurrentGame]);
+  }, [invalidateSoloGift, resetMovement, runContext, saveCurrentGame]);
 
   useEffect(() => {
-    const handleRoomPreparing = () => {
+    const handleRoomPreparing = (event: Event) => {
+      if (!isDuoRun(runContextRef.current)) {
+        const detail = (event as CustomEvent<{key?: string}>).detail;
+        // A portrait block cancels the gesture, not a previously proven
+        // same-canvas paint: orientation:resumed can be synthetic.
+        invalidateSoloGift(detail?.key === 'orientation:blocked');
+      }
       roomVisualReadyRef.current = false;
       setRoomPreparing(true);
       if (engineRef.current && !isDuoRun(runContextRef.current)) {
@@ -440,7 +490,7 @@ export default function Game() {
       resetMovement();
     };
     const handleRoomReady = (event: Event) => {
-      const detail = (event as CustomEvent<{key?: string; recovered?: boolean; failed?: boolean; owner?: string; restartPaintVerified?: boolean}>).detail;
+      const detail = (event as CustomEvent<{key?: string; floor?: number; recovered?: boolean; failed?: boolean; owner?: string; restartPaintVerified?: boolean}>).detail;
       const pendingEntry = pendingSoloEntryEngineRef.current;
       if (pendingEntry && pendingEntry.engine === engineRef.current) {
         const expected = runRoomPaintKey(pendingEntry.engine.state);
@@ -458,20 +508,65 @@ export default function Game() {
         if (currentRestart && (detail?.key !== pendingRestart.key || detail.failed || (detail.recovered && !verifiedRecovery))) return;
         clearPendingSoloRestart();
       }
+      const engine = engineRef.current;
+      if (engine && !isDuoRun(runContextRef.current)) {
+        const expected = runRoomPaintKey(engine.state);
+        const previous = soloGiftPaintRef.current;
+        if (detail?.key === expected && detail.floor === engine.state.floor && !detail.failed
+          && document.documentElement.dataset.dungeonVeilRoomBuildState === 'ready'
+          && Number(document.documentElement.dataset.dungeonVeilRoomBuildFloor) === engine.state.floor) {
+          // A current keyed actual ready event may capture a NEW canvas;
+          // UI/pointer checks below may only query the already proved one.
+          const candidate = document.querySelector<HTMLCanvasElement>('[data-testid="run-three-host"] canvas');
+          const paint = readSoloGiftPaint(expected, candidate);
+          if (paint.healthy && paint.canvas && !pendingEntry?.rejectedCanvases.has(paint.canvas)
+            && (previous?.key !== expected || previous.canvas !== paint.canvas)) {
+            soloGiftPaintRef.current = { key: expected, canvas: paint.canvas };
+            refreshSoloGiftPresentation(value => value + 1);
+          }
+        } else if (detail?.key === 'orientation:resumed') {
+          // A synthetic resume can retain the exact earlier receipt, never
+          // fabricate one or admit a replacement canvas.
+          const paint = readSoloGiftPaint(expected, previous?.canvas ?? null);
+          if (!previous || previous.key !== expected || previous.canvas !== paint.canvas || !paint.healthy)
+            invalidateSoloGift();
+        } else if (detail?.key === expected && detail.failed) {
+          invalidateSoloGift();
+        }
+      }
       clearPendingSoloEntry();
       roomVisualReadyRef.current = true;
       setRoomPreparing(false);
       if (engineRef.current) engineRef.current.lastTime = performance.now();
     };
+    const handleGiftRecoveryPaint = (event: Event) => {
+      const detail = (event as CustomEvent<SoloGiftRecoveryPaintDetail>).detail;
+      const engine = engineRef.current;
+      if (!detail || !engine?.usesSoloEquipmentReconciliation || !isActiveSoloGiftRecoveryStatus(engine.state.status) || isDuoRun(runContextRef.current)
+        || currentSoloGiftRecoveryHost(document)?.querySelector('canvas') !== detail.canvas
+        || pendingSoloEntryEngineRef.current || pendingSoloRestartKeyRef.current || failedSoloGraphicsEntryRef.current
+        || isSoloPortraitPending() || !roomVisualReadyRef.current) return;
+      const expected = runRoomPaintKey(engine.state);
+      if (detail.key !== expected || detail.floor !== engine.state.floor) return;
+      const paint = readSoloGiftPaint(expected, detail.canvas);
+      const lifecycle = document.documentElement.dataset;
+      if (!paint.healthy || !paint.canvas || lifecycle.dungeonVeilRendererState !== 'ready'
+        || lifecycle.dungeonVeilRoomBuildState !== 'ready'
+        || Number(lifecycle.dungeonVeilRoomBuildFloor) !== engine.state.floor) return;
+      soloGiftPaintRef.current = { key: expected, canvas: paint.canvas };
+      refreshSoloGiftPresentation(value => value + 1);
+    };
     window.addEventListener('dungeon-veil-room-preparing', handleRoomPreparing);
     window.addEventListener('dungeon-veil-room-ready', handleRoomReady);
+    window.addEventListener(SOLO_GIFT_RECOVERY_PAINT_EVENT, handleGiftRecoveryPaint);
     return () => {
       window.removeEventListener('dungeon-veil-room-preparing', handleRoomPreparing);
       window.removeEventListener('dungeon-veil-room-ready', handleRoomReady);
+      window.removeEventListener(SOLO_GIFT_RECOVERY_PAINT_EVENT, handleGiftRecoveryPaint);
       clearPendingSoloEntry();
       clearPendingSoloRestart();
     };
-  }, [clearPendingSoloEntry, clearPendingSoloRestart, resetMovement]);
+  }, [clearPendingSoloEntry, clearPendingSoloRestart, invalidateSoloGift, isSoloPortraitPending, resetMovement]);
 
   const goSettings = useCallback((returnTo: UiState) => { settingsReturnRef.current = returnTo; setUiState('settings'); }, []);
 
@@ -656,6 +751,7 @@ export default function Game() {
         isDuoRun(runContextRef.current)) return;
     // Block existing pagehide/visibility/autosave callbacks before React
     // unmounts the bridge. Do not signal room readiness or write a checkpoint.
+    invalidateSoloGift();
     failedSoloGraphicsEntryRef.current = true;
     roomVisualReadyRef.current = false;
     markActiveRun(false);
@@ -663,7 +759,7 @@ export default function Game() {
     setRoomPreparing(false);
     window.dispatchEvent(new Event('dungeon-veil-solo-entry-graphics-unavailable'));
     setUiState(current => current === 'game' ? 'graphics_unavailable' : current);
-  }, [resetMovement]);
+  }, [invalidateSoloGift, resetMovement]);
 
   const handleSettingsBack = useCallback(() => {
     const returnTo = settingsReturnRef.current;
@@ -719,11 +815,13 @@ export default function Game() {
     setGameState({ ...engine.state });
   }, [resetMovement]);
 
-  const handleLevelUpSelect = useCallback((choice: UpgradeKey) => {
+  const handleLevelUpSelect = useCallback((choice: UpgradeKey, token: GiftSelectionToken<HTMLCanvasElement> | null = null) => {
     const engine = engineRef.current;
-    if (!engine || engine.state.status !== 'levelup') return;
-    applyGiftUpgrade(engine, choice);
-  }, []);
+    if (!engine || engine.state.status !== 'levelup') return false;
+    if (isDuoRun(runContextRef.current)) return token ? false : applyGiftUpgrade(engine, choice);
+    if (!canCommitSoloGift(readSoloGiftGate(), token)) return false;
+    return applyGiftUpgrade(engine, choice);
+  }, [readSoloGiftGate]);
 
   useEffect(() => {
     if (uiState !== 'game') return;
@@ -757,6 +855,8 @@ export default function Game() {
   }, [uiState, isSoloPortraitPending, refreshKeyboardMove, handleAttack, handleDodge, handlePause, handleResume, resetMovement]);
 
   const duoContext = isDuoRun(runContext) ? runContext : null;
+  const soloGiftToken = !duoContext && gameState?.status === 'levelup' && !roomPreparing && !roomVeilVisible
+    ? soloGiftSelectionToken(readSoloGiftGate()) : null;
   const portalRouteHint = !duoContext && !startingRun && !roomPreparing
     ? getRoom1PortalRouteHint(gameState, language)
     : undefined;
@@ -764,7 +864,8 @@ export default function Game() {
     || (uiState === 'settings' && settingsReturnRef.current === 'game');
 
   return (
-    <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none">
+    <div className="fixed inset-0 bg-black overflow-hidden touch-none select-none overscroll-none"
+      data-solo-gift-recovery-owner={uiState === 'game' && !duoContext && engineRef.current?.usesSoloEquipmentReconciliation ? 'active' : undefined}>
       <GameSessionBridge getEngine={() => engineRef.current} active={uiState === 'game'} canAutosaveRun={canAutosaveRun} tutorialSuspended={tutorialSuspended} tutorialResumeProtectionRef={tutorialResumeProtectionRef} portalRouteHint={portalRouteHint} />
       <CoopRunPersistenceBridge
         active={uiState === 'game' && Boolean(duoContext)}
@@ -805,7 +906,12 @@ export default function Game() {
         <TerminalStableCombatStage key={soloStageGeneration} gameState={gameState} remotePlayer={duoContext ? remotePlayer : null} onInitialGraphicsFailure={duoContext ? undefined : handleInitialGraphicsFailure} />
         {duoContext && <div data-testid="coop-run-connection" data-status={coopStatus} className={`pointer-events-none absolute left-1/2 top-[max(10px,calc(env(safe-area-inset-top)+4px))] z-40 -translate-x-1/2 rounded-full border px-3 py-1.5 text-[6px] font-black uppercase tracking-[.16em] backdrop-blur-md ${coopStatus === 'connected' ? 'border-cyan-200/22 bg-cyan-950/55 text-cyan-50/86' : 'border-amber-200/20 bg-black/68 text-amber-100/76'}`}>{connectionLabel(coopStatus, language, remotePlayer)} · SEED {duoContext.runSeed}</div>}
         {roomPreparing && <div className="pointer-events-none absolute left-1/2 top-[31%] z-40 -translate-x-1/2 rounded-full border border-violet-300/25 bg-black/72 px-4 py-2 text-[9px] font-black tracking-[.28em] text-violet-100/80 backdrop-blur-md">RAUM WIRD AUFGEBAUT…</div>}
-        {gameState.status === 'levelup' && <LevelUpScreen choices={gameState.upgradeChoices} runSkills={gameState.runSkills} onSelect={handleLevelUpSelect} />}
+        {gameState.status === 'levelup' && (duoContext
+          ? <LevelUpScreen choices={gameState.upgradeChoices} runSkills={gameState.runSkills} onSelect={handleLevelUpSelect} />
+          : soloGiftToken && <LevelUpScreen key={'solo-gift:' + soloGiftToken.epoch + ':' + soloGiftToken.key}
+            choices={gameState.upgradeChoices} runSkills={gameState.runSkills}
+            canSelect={() => canCommitSoloGift(readSoloGiftGate(), soloGiftToken)}
+            onSelect={choice => handleLevelUpSelect(choice, soloGiftToken)} />)}
         {gameState.status === 'paused' && <GamePausePanel gameState={gameState} language={language as Language} paused={t.paused} resume={t.resume} settings={t.settings} classNameText={t.className.archer} onResume={handleResume} onSettings={() => goSettings('game')} onMainMenu={handleMainMenu} onLanguage={setLanguage} onRestartRoom={handleRestartRoom} />}
         {(gameState.status === 'playing' || gameState.status === 'paused') && <>
           <HUD gameState={gameState} onPause={handlePause} portalRouteHint={portalRouteHint} />

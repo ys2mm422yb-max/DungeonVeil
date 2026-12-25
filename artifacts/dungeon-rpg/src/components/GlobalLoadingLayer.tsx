@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { preloadKayKitDungeonRoom } from './kaykitRoom3D';
 import { preloadKayKitRoomTheme } from './kaykitRoomThemes3D';
 import { preloadKayKitOuterWorld } from './kaykitOuterWorld3D';
@@ -15,6 +15,25 @@ const BOOT_REVEAL_MS = 180;
 const ROOM_LOADING_SHOW_AFTER_MS = 760;
 const ROOM_LOADING_MIN_VISIBLE_MS = 240;
 const ROOM_LOADING_MAX_MS = 6_500;
+
+// Visibility is published only after the actual veil DOM commits. A safety
+// hide is not room-paint proof; Solo gift presentation checks that separately.
+let committedRoomVeilVisible = false;
+const roomVeilListeners = new Set<() => void>();
+function subscribeRoomVeil(listener: () => void): () => void {
+  roomVeilListeners.add(listener);
+  return () => { roomVeilListeners.delete(listener); };
+}
+export function isRoomVeilPresented(): boolean { return committedRoomVeilVisible; }
+export function useRoomVeilVisible(): boolean {
+  return useSyncExternalStore(subscribeRoomVeil, isRoomVeilPresented, () => false);
+}
+function publishRoomVeilVisible(visible: boolean): void {
+  if (visible === committedRoomVeilVisible) return;
+  committedRoomVeilVisible = visible;
+  for (const listener of roomVeilListeners) listener();
+}
+
 
 function currentLanguage(): 'de' | 'en' {
   try { return localStorage.getItem('dungeon-veil-language') === 'de' ? 'de' : 'en'; }
@@ -207,6 +226,9 @@ export function GlobalLoadingLayer() {
       window.removeEventListener('dungeon-veil-room-ready', handleReady);
     };
   }, []);
+
+  useLayoutEffect(() => { publishRoomVeilVisible(!booting && roomTransition !== null); }, [booting, roomTransition]);
+  useLayoutEffect(() => () => publishRoomVeilVisible(false), []);
 
   if (booting) return <LoadingScreen variant="boot" language={language} testId="app-boot-loading-screen" progress={bootProgress} phase={bootStatus} />;
   return <>

@@ -9,6 +9,7 @@ import { enemyArchetype, planEnemyMove } from './enemyRunAI';
 import { collidesWithRoomProp, shotBlockedByRoomProp } from './roomCollision3D';
 import { getRoomSpawnPoints, sceneSpawnToGame } from './roomSpawn3D';
 import { skillRank } from './runSkills';
+import { shouldOfferGiftAfterRoom, shouldRestorePendingGift } from './runGiftProgression';
 import { getEncounterPlan } from './encounterPlan';
 import { bossCombatProfile } from './enemyRegionalIdentity';
 import { isInsideBoneArcherLane, lockBoneArcherLane, type BoneArcherLane } from './boneArcherLane';
@@ -181,17 +182,29 @@ export class GameEngine {
     this.captureRoomEntrySnapshot();
     // Solo may reconcile saved gear before either gameplay or its HUD sees the entry.
     prepareSoloLoadout?.(this);
+    // Restore the semantic gift state before any renderer/session callbacks can save.
+    if (this.usesSoloEquipmentReconciliation && shouldRestorePendingGift(save)) this.state.status = 'levelup';
     this.emit();
   }
 
   saveNow(reason = 'manual'): boolean {
     const p = this.state.player;
+    // A routine save must retain a real unselected Solo milestone checkpoint.
+    // After selection the authoritative controller sets playing before saving ability.
+    const { chapter, floor, status } = this.state;
+    let checkpointReason = reason;
+    if (this.usesSoloEquipmentReconciliation && status === 'levelup'
+      && ['manual', 'dungeon-session', 'session', 'leave-run', 'equipment-loadout'].includes(reason)
+      && Number.isSafeInteger(chapter) && chapter >= 1 && Number.isSafeInteger(floor) && floor >= 1 && floor <= CHAPTER_ROOMS) {
+      if (floor > 1 && shouldOfferGiftAfterRoom(chapter, floor - 1)) checkpointReason = 'room-complete';
+      else if (floor === 1 && chapter > 1 && shouldOfferGiftAfterRoom(chapter - 1, CHAPTER_ROOMS)) checkpointReason = 'chapter-complete';
+    }
     return saveGame({
       playerName: p.playerName, playerClass: 'archer', floor: this.state.floor, chapter: this.state.chapter,
       level: p.level, xp: 0, hp: p.hp, maxHp: p.maxHp, attack: p.attack, defense: p.defense, speed: p.speed,
       attackRange: p.attackRange, skillRange: p.skillRange, killCount: this.state.killCount,
       worldX: p.x, worldY: p.y, dungeonEntranceX: 0, dungeonEntranceY: 0, playerX: p.x, playerY: p.y,
-      inDungeon: false, overworldMap: this.state.map, savedAt: Date.now(), saveReason: reason, runSkills: this.state.runSkills,
+      inDungeon: false, overworldMap: this.state.map, savedAt: Date.now(), saveReason: checkpointReason, runSkills: this.state.runSkills,
       ...(this.usesSoloEquipmentReconciliation ? {
         equipmentV4Applied: p.equipmentV4Applied, appliedEquipmentStats: p.appliedEquipmentStats,
       } : {}),

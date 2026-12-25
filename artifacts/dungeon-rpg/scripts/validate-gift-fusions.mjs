@@ -81,4 +81,8 @@ if (failures.length) {
   process.exit(1);
 }
 
+await import('../tests/solo-gift-presentation-contract.mjs');
+await import('../tests/solo-pending-gift-autosave-runtime.mjs');
+await import('../tests/solo-gift-stable-raf-contract.mjs');
+
 console.log('Gift progression audit passed: bounded milestones and masteries remain intact, saturated late runs retain three meaningful choices without restoring worthless full-HP Recovery, Veil Ward stays a bounded gap-filler, renderer recovery preserves the last stable pre-update HP baseline against any finite drift, and run-gift generation/application has one authoritative path.');

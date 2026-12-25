@@ -17,6 +17,7 @@ import { currentSoloRestartRevision, runRoomPaintKey, setRunPortraitPresentation
 import { collectRoomWallEvidence, installRoomWallEvidence } from './roomWallEvidence';
 import { installChapterActorDrawEvidence } from './chapterActorDrawEvidence';
 import { installChapterWarningFrameEvidence } from './chapterWarningFrameEvidence';
+import { currentSoloGiftRecoveryHost, createGiftRecoveryPaintTracker, isActiveSoloGiftRecoveryStatus, SOLO_GIFT_RECOVERY_PAINT_EVENT, type SoloGiftRecoveryPaintDetail } from '../game/soloGiftPresentation';
 
 const THREE_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js';
 const GLTF_URL = 'https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js';
@@ -107,6 +108,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
     let pendingRoomKey = '';
     let preloadRoomKey = '';
     let roomGeneration = 0;
+    let giftRecoveryPaintTracker: ReturnType<typeof createGiftRecoveryPaintTracker<HTMLCanvasElement>> | null = null;
     let lastAttack = 0;
     let lastDodge = 0;
     let lastGift = 0;
@@ -1314,6 +1316,7 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       // A lost context may return from render without painting anything. Keep
       // both the orientation hold and room-ready provenance intact in that case.
       if (renderer.getContext().isContextLost()) {
+        giftRecoveryPaintTracker?.reset();
         roomPaintPresentationFrames = 0;
         raf = requestAnimationFrame(renderLoop);
         return;
@@ -1365,6 +1368,32 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
         }
       } else {
         roomPaintPresentationFrames = 0;
+      }
+      // A generic ordinary watchdog ready is not itself paint proof. When
+      // it occurred during a pending Solo gift, count only the renderer's
+      // actual consecutive complete, connected, matching current-room frames.
+      if (giftRecoveryPaintTracker && currentSoloGiftRecoveryHost(document) !== host) giftRecoveryPaintTracker = null;
+      if (giftRecoveryPaintTracker) {
+        const live = stateRef.current;
+        const key = runRoomPaintKey(live);
+        const canvas = renderer.domElement as HTMLCanvasElement;
+        const lifecycle = document.documentElement.dataset;
+        if (giftRecoveryPaintTracker.observe({
+          key, floor: live.floor, canvas, generation: roomGeneration,
+          attached: host.isConnected && canvas.isConnected && host.querySelector('canvas') === canvas && Boolean(roomRoot && roomRoot.parent === scene),
+          paintReady: lastRoomKey === key && host.dataset.roomPaintExpectedKey === key
+            && host.dataset.roomPaintReadyKey === key && lifecycle.dungeonVeilRoomBuildState === 'ready'
+            && lifecycle.dungeonVeilRendererState === 'ready',
+          portrait: lifecycle.dungeonVeilOrientation !== 'blocked' && canvas.dataset.runFrameOrientation === undefined,
+          contextLive: !renderer.getContext().isContextLost(),
+          pendingRoom: Boolean(pendingRoomKey || roomPaintRoot),
+          activeSoloRoom: isActiveSoloGiftRecoveryStatus(live.status),
+        })) {
+          giftRecoveryPaintTracker = null;
+          window.dispatchEvent(new CustomEvent<SoloGiftRecoveryPaintDetail>(SOLO_GIFT_RECOVERY_PAINT_EVENT, {
+            detail: { key, floor: live.floor, canvas },
+          }));
+        }
       }
       updatePerformanceDiagnostics(gameNow);
       raf = requestAnimationFrame(renderLoop);
@@ -1447,6 +1476,32 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       renderLoop();
     };
 
+    const handleGiftRecoveryPreparing = (event: Event) => {
+      const detail = (event as CustomEvent<{key?: string}>).detail;
+      if (detail?.key === 'orientation:blocked' && currentSoloGiftRecoveryHost(document) === host) giftRecoveryPaintTracker?.reset();
+      else giftRecoveryPaintTracker = null;
+    };
+    const handleGiftFallbackReady = (event: Event) => {
+      const detail = (event as CustomEvent<{key?: string; floor?: number; recovered?: boolean; fallback?: boolean; failed?: boolean}>).detail;
+      const live = stateRef.current;
+      if (detail?.key === runRoomPaintKey(live) && !detail.failed) {
+        giftRecoveryPaintTracker = null; // actual normal keyed paint already proved
+        return;
+      }
+      if (detail?.key === 'orientation:resumed' && currentSoloGiftRecoveryHost(document) === host) return;
+      if (!detail?.recovered || !detail.fallback || detail.key || detail.floor !== undefined || detail.failed
+        || !isActiveSoloGiftRecoveryStatus(live.status) || currentSoloGiftRecoveryHost(document) !== host) {
+        giftRecoveryPaintTracker = null;
+        return;
+      }
+      const canvas = renderer?.domElement as HTMLCanvasElement | undefined;
+      if (!canvas?.isConnected || host.querySelector('canvas') !== canvas) return;
+      giftRecoveryPaintTracker = createGiftRecoveryPaintTracker({
+        key: runRoomPaintKey(live), floor: live.floor, canvas, generation: roomGeneration,
+      });
+    };
+    window.addEventListener('dungeon-veil-room-preparing', handleGiftRecoveryPreparing);
+    window.addEventListener('dungeon-veil-room-ready', handleGiftFallbackReady);
     window.addEventListener('resize', resize);
     window.addEventListener('dungeon-veil-meta-changed', refreshEquippedPlayerRig);
     window.addEventListener('dungeon-veil-cloud-save-restored', refreshEquippedPlayerRig);
@@ -1466,6 +1521,9 @@ export function GameCanvasKayKit3D({ gameState, onInitialGraphicsFailure }: { ga
       clearRoomPaintState();
       cancelAnimationFrame(raf);
       window.removeEventListener(PLAYER_DEATH_EVENT, handlePlayerDeathSignal, true);
+      giftRecoveryPaintTracker = null;
+      window.removeEventListener('dungeon-veil-room-preparing', handleGiftRecoveryPreparing);
+      window.removeEventListener('dungeon-veil-room-ready', handleGiftFallbackReady);
       window.removeEventListener('resize', resize);
       window.removeEventListener('dungeon-veil-meta-changed', refreshEquippedPlayerRig);
       window.removeEventListener('dungeon-veil-cloud-save-restored', refreshEquippedPlayerRig);
