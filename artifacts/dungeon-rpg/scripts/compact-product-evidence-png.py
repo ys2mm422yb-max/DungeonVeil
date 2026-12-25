@@ -143,7 +143,9 @@ def initial_worker_pass(root, workers, budget_script, budget_limit):
                  budget_limit)
 
 
-def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0, cache=None, compress_override=None, backup=None, deadline=None):
+def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0, cache=None, compress_override=None, backup=None, deadline=None, guarded_budget_only=False):
+    if guarded_budget_only and (cache is None or backup is None or deadline is None or budget_check is None):
+        raise ValueError('Exact budget-only pass requires isolated guarded stage and projection')
     if cache is not None and backup is None:
         raise ValueError('Fallback cache requires verified original backup')
     if (budget_check is None) != (budget_limit is None):
@@ -167,7 +169,7 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
                 print(f'Exact projected curated evidence budget fits: {total} <= {budget_limit}; leaving remaining PNGs unchanged', flush=True)
                 return True
         except Exception as exc:
-            print(f'Optional budget projection unavailable; retaining legacy full savings target ({type(exc).__name__})', flush=True)
+            print(f'Optional budget projection unavailable; retaining {"bounded eligible stage" if guarded_budget_only else "legacy full savings target"} ({type(exc).__name__})', flush=True)
             budget_active = False
         finally:
             budget_remaining -= time.monotonic() - started
@@ -195,7 +197,7 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
         files = [(f.stat().st_size,f) for f in root.rglob('*.png') if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(root)]
         for size,path in sorted(files,key=lambda pair: (-pair[0],str(pair[1]))):
             if deadline is not None: deadline.remaining()
-            if saved >= savings_target or size < minimum_size:
+            if (not guarded_budget_only and saved >= savings_target) or size < minimum_size:
                 break
             if size > MAX_FILE:
                 continue
@@ -231,10 +233,14 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
             saved += delta
             count += 1
             print(f'{path.name}: {len(data)} -> {len(result)}; sum {saved}', flush=True)
-            # Recount after bounded groups to avoid hashing the unchanged
-            # original media on every individual replacement. Never exceed
-            # the original savings target; projection failure does not alter it.
-            if count % 8 == 0 and budget_met():
+            # Recount after bounded groups, and at the dynamic raw-savings
+            # checkpoint on guarded stage only. Raw saved bytes can count an
+            # exact duplicate more than once, and omit manifest effects: they
+            # must never terminate that stage. Only exact projection, eligible
+            # exhaustion or the existing deadline may do so. Standalone legacy
+            # callers retain their original fixed savings cutoff.
+            crossed_checkpoint = guarded_budget_only and saved >= savings_target > saved - delta
+            if (count % 8 == 0 or crossed_checkpoint) and budget_met():
                 break
     finally:
         lib.libdeflate_free_compressor(encoder)
@@ -667,10 +673,18 @@ def staged_legacy_fallback(root,script,savings_target,budget_limit,marker,cache,
                 os.link(source,dst,follow_symlinks=False)
         if inventory_at(stage,script,deadline.remaining())!=first or inventory_at(backup,script,deadline.remaining())!=first:
             raise UnverifiedMutation('Stage/backup original inventory mismatch')
-        # The old run's own early budget checks remain intact, with aggregate
-        # remaining deadline as a bound instead of independently reset scans.
-        run(stage,savings_target,budget_check=lambda folder,remain:projected_budget(folder,script,min(remain,deadline.remaining())),
-            budget_limit=budget_limit,budget_seconds=min(3.0,deadline.remaining()),cache=cache,compress_override=compress_override,backup=backup,deadline=deadline)
+        # Derive a necessary checkpoint from the exact canonical projection
+        # (unique media plus manifest), not the legacy raw 7 MiB threshold.
+        # Raw duplicate savings are not canonical savings: even reaching the
+        # dynamic checkpoint cannot certify a fit. The normal bounded stage
+        # must continue until exact projection fits, candidates are exhausted,
+        # or the unchanged shared deadline expires. Final proof still occurs
+        # after restoring collisions and normalizing exact duplicate groups.
+        initial_total=projected_budget(stage,script,deadline.remaining())
+        needed=max(0,initial_total-budget_limit)
+        print(f'Guarded canonical budget checkpoint: {initial_total} - {budget_limit} = {needed} bytes needed (legacy raw threshold {savings_target} does not stop stage)',flush=True)
+        run(stage,needed,budget_check=lambda folder,remain:projected_budget(folder,script,min(remain,deadline.remaining())),
+            budget_limit=budget_limit,budget_seconds=min(3.0,deadline.remaining()),cache=cache,compress_override=compress_override,backup=backup,deadline=deadline,guarded_budget_only=True)
         deadline.remaining()
         # A newly found collision can invalidate an earlier staged positive.
         # Restore every blocked original group from verified backup before

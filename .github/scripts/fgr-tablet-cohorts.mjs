@@ -170,6 +170,7 @@ function enumerate(j){
   assert.equal(x.tests.length,1);
   const t=x.tests[0]; const file=path.basename(x.file);
   if(x.title===soloHuntTitle) assert.equal(x.file,soloAudioFile);
+  if(iphone&&x.id===ACCOUNT_PROFILE_LOCATION.id&&x.title===ACCOUNT_PROFILE_LOCATION.title)assert.equal(x.file,ACCOUNT_PROFILE_LOCATION.file);
   assert(/^[a-z0-9-]+\.spec\.mjs$/.test(file)); assert(x.id && x.title && t.projectName===project); if(tablet||iphone)assert.equal(t.projectId,project);
   const stem=file.replace(/\.spec\.mjs$/,''); assert(A.has(stem)!==B.has(stem));
   rows.push({id:x.id,file,title:x.title,...(phone||iphone?{line:x.line,column:x.column}:{}),group:A.has(stem)?'A':'B',t});
@@ -180,6 +181,39 @@ function enumerate(j){
 }
 const key=r=>JSON.stringify([r.id,r.file,r.title,r.group,...(phone||iphone?[r.line,r.column]:[])]);
 const keys=rows=>rows.map(key).sort();
+// Playwright 1.55.0 can report the raw Babel-generated declaration instead of
+// its source-mapped location. #567 iPhone push proved original 21:1 -> 38:1
+// for this one unchanged source; preserve all other identity/location gates.
+const ACCOUNT_PROFILE_LOCATION={
+ file:'account-profile-smoke.spec.mjs',
+ title:'restored collections, account entry and weekly elite contracts are visible',
+ id:'7dfda34bce0b54cf29b4-4756fd67fabb660b220c',
+ playwrightVersion:'1.55.0',
+ sourceSha256:'91a1b29ac5ce2178493b487c893f311f22e9bbdf8c84657062acb49aa5321f02',
+ original:21,generated:38,column:1,
+};
+function isAccountProfileCase(row){
+ const c=ACCOUNT_PROFILE_LOCATION;
+ return row.id===c.id&&row.file===c.file&&row.title===c.title&&row.group==='A'&&row.column===c.column&&row.t.projectId==='iphone-webkit'&&row.t.projectName==='iphone-webkit';
+}
+function shardComparisonKeys(rows,expected,a,g,source,reportVersion,catalogVersion){
+ if(!iphone||a.project!=='iphone-webkit'||g!=='A')return keys(rows);
+ const c=ACCOUNT_PROFILE_LOCATION;
+ const reported=rows.filter(isAccountProfileCase),listed=expected.filter(isAccountProfileCase);
+ if(reported.length!==1||listed.length!==1)return keys(rows);
+ // The pinned declaration must anchor the catalog even if both reports happen
+ // to agree on a bad line. Changed source leaves the existing strict default.
+ const sourceMatches=Buffer.isBuffer(source)&&fingerprint(source)===c.sourceSha256;
+ if(sourceMatches)assert.equal(listed[0].line,c.original,'account profile catalog declaration drift');
+ if(reported[0].line!==c.generated||listed[0].line!==c.original)return keys(rows);
+ // No general line tolerance: wrong source/identity/coordinates still fail.
+ assert(sourceMatches,'account profile source location alias not authorized');
+ assert(reportVersion===c.playwrightVersion&&catalogVersion===c.playwrightVersion,'account profile Playwright version location alias not authorized');
+ const lines=source.toString('utf8').split(/\r?\n/);
+ const declaration=`test('${c.title}', async ({ page }, testInfo) => {`;
+ assert.equal(lines[c.original-1],declaration);assert.equal(lines.filter(line=>line===declaration).length,1);
+ return keys(rows.map(row=>row===reported[0]?{...row,line:c.original}:row));
+}
 function proof(j,a){
  for(const c of (tablet||iphone?[j.config,...j.config.projects]:[j.config])) {
  const m=c.metadata;
@@ -197,10 +231,10 @@ function proof(j,a){
  assert.equal(m.ci.buildHref,`https://github.com/${repo}/actions/runs/${a.run}`);
  }
 }
-function validateShard(j,a,g,expected){
+function validateShard(j,a,g,expected,accountProfileSource,catalogVersion){
  proof(j,a); const rows=enumerate(j);
  assert(rows.every(x=>x.group===g));
- assert.deepEqual(keys(rows),keys(expected.filter(x=>x.group===g)));
+ assert.deepEqual(shardComparisonKeys(rows,expected,a,g,accountProfileSource,j.config.version,catalogVersion),keys(expected.filter(x=>x.group===g)));
  for(const {file,title,t,line,column} of rows){
   const skip=(!iphone && file==='block-20-main-menu.spec.mjs' && title===skipTitle && (!phone || (line===404 && column===1)))
    || ((phone||iphone) && file==='visual-room-chunks.spec.mjs' && title==='critical room visual evidence covers iOS and Android tablets' && line===193 && column===1) || registeredHuntSkip(file,title);
@@ -227,7 +261,7 @@ function normalizedTabletConfig(config,{catalog=false}={}){
  assert(Array.isArray(projects));assert.equal(projects.filter(p=>p.name===project).length,1);for(const p of projects){assert.equal(p.retries,0);assert.equal(p.repeatEach,1);}
  return {...core,metadata:strip(metadata),projects:projects.map(({metadata,...p})=>({...p,metadata:strip(metadata)}))};
 }
-function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false,expectSoloHunt=false}={}){
+function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false,expectSoloHunt=false,accountProfileSource=null}={}){
  const rows=enumerate(cat);
  if(tablet||iphone){
   assert.deepEqual([cat.stats.expected,cat.stats.skipped,cat.stats.unexpected,cat.stats.flaky],[0,rows.length,0,0]);
@@ -253,7 +287,7 @@ function join(cat,ar,br,a,ra,rb,{expectSoloAudio=false,expectSoloHunt=false}={})
  assert.equal(rows.length,expectedCounts[0]+expectedCounts[1]);
  assert.deepEqual([rows.filter(x=>x.group==='A').length,rows.filter(x=>x.group==='B').length],expectedCounts);
  for(const [receipt,group] of [[ra,'A'],[rb,'B']]) assert.deepEqual(receipt,{...a,group});
- validateShard(ar,a,'A',rows);validateShard(br,a,'B',rows);
+ validateShard(ar,a,'A',rows,accountProfileSource,cat.config.version);validateShard(br,a,'B',rows,accountProfileSource,cat.config.version);
  const reports=[ar,br];
  const start=Math.min(...reports.map(j=>Date.parse(j.stats.startTime)));
  const end=Math.max(...reports.map(j=>Date.parse(j.stats.startTime)+j.stats.duration));
@@ -315,7 +349,8 @@ if(process.argv[1]===new URL(import.meta.url).pathname){
   const a=authority(build);
   const soloSpecSource=git('show',`${a.checkout}:artifacts/dungeon-rpg/tests/${soloAudioFile}`);
   const expectSoloAudio=requiresSoloAudioCase(soloSpecSource),expectSoloHunt=requiresSoloHuntCase(soloSpecSource);
-  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio,expectSoloHunt}));
+  const accountProfileSource=iphone?execFileSync('git',['show',`${a.checkout}:artifacts/dungeon-rpg/tests/${ACCOUNT_PROFILE_LOCATION.file}`]):null;
+  publish(out,join(JSON.parse(cat),JSON.parse(ar),JSON.parse(br),a,ra,rb,{expectSoloAudio,expectSoloHunt,accountProfileSource}));
  }else throw new Error('usage: args ALL|A|B; receipt A|B BUILD_SHA256 REPORT [CATALOG]; join CATALOG A B RECEIPT_A RECEIPT_B BUILD_SHA256 NEW_REPORT');
 }
 

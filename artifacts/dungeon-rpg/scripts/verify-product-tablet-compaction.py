@@ -196,3 +196,48 @@ def verify_scaled_collision():
         print("Scaled stale-savings regression PASS",budget,cap,m.projected_budget(root,paths[1]),"calls",len(calls))
 
 verify_scaled_collision()
+
+# Scaled target-push overflow: the fixed raw seven-MiB-equivalent cutoff can
+# stop before a feasible distinct PNG, especially with exact SHA duplicates.
+# Exercise the exact guarded staged fallback and real manifest collector.
+def verify_guarded_budget_cutoff():
+    with tempfile.TemporaryDirectory() as t:
+        temp=pathlib.Path(t).resolve();root=temp/'evidence';root.mkdir()
+        guard=temp/'guard';guard.mkdir(mode=0o700);marker=guard/'uncertain'
+        a=varied_png(500,80,11,100);b=varied_png(400,70,12,100)
+        originals={'visual-a.png':a,'visual-a-copy.png':a,'visual-b.png':b,
+                   'excluded.png':varied_png(100,30,13,64),
+                   'visual-recording.webm':b'original video bytes'*500,
+                   'player-death-test.trace.json':b'{"original":"trace"}'}
+        for p,data in originals.items():(root/p).write_bytes(data)
+        before=m.inventory_at(root,paths[1]);initial=m.projected_budget(root,paths[1]);calls=[]
+        def compress(raw,maximum):
+            calls.append(hashlib.sha256(raw).hexdigest());return zlib.compress(raw,9)
+        compressed_a=m.compact(a,lambda x,y:zlib.compress(x,9));compressed_b=m.compact(b,lambda x,y:zlib.compress(x,9))
+        delta_a=len(a)-len(compressed_a);delta_b=len(b)-len(compressed_b)
+        # Raw duplicate savings reaches the cutoff before B, but canonical
+        # dedup budget would still exceed cap until B is compressed too.
+        raw_target=delta_a+1;cap=initial-delta_a-delta_b+1
+        old_cap=m.MAX_PRODUCT_BYTES;m.MAX_PRODUCT_BYTES=cap
+        try:
+            fit=m.staged_legacy_fallback(root,paths[1],raw_target,cap,marker,m.ExactCandidateCache(before,16*1024**2),m.Deadline(30),compress_override=compress)
+        finally:m.MAX_PRODUCT_BYTES=old_cap
+        assert fit, ('fixed raw cutoff rejected feasible exact canonical budget',initial,cap,raw_target,calls)
+        assert len(calls)==2, calls
+        assert (root/'visual-a.png').read_bytes()==compressed_a and (root/'visual-a-copy.png').read_bytes()==compressed_a
+        assert (root/'visual-b.png').read_bytes()==compressed_b
+        assert all((root/name).read_bytes()==originals[name] for name in ('excluded.png','visual-recording.webm','player-death-test.trace.json'))
+        assert m.projected_budget(root,paths[1])<=cap and not marker.exists()
+        assert m.preserve_group_relation(before,m.inventory_at(root,paths[1]))
+        # Impossible budget: candidate exhaustion must leave all live bytes
+        # unchanged, preserve mandatory cap and leave no mutation marker.
+        for p,data in originals.items():(root/p).write_bytes(data)
+        before=m.inventory_at(root,paths[1]);calls.clear();old_cap=m.MAX_PRODUCT_BYTES;m.MAX_PRODUCT_BYTES=1
+        try:
+            fit=m.staged_legacy_fallback(root,paths[1],raw_target,1,marker,m.ExactCandidateCache(before,16*1024**2),m.Deadline(30),compress_override=compress)
+        finally:m.MAX_PRODUCT_BYTES=old_cap
+        assert fit is False and len(calls)==2 and not marker.exists()
+        assert m.inventory_at(root,paths[1])==before
+        assert all((root/name).read_bytes()==data for name,data in originals.items())
+        print('Guarded exact canonical cutoff regression PASS',initial,cap,raw_target,'calls',len(calls))
+verify_guarded_budget_cutoff()

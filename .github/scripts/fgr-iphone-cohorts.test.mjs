@@ -42,7 +42,7 @@ const crc=b=>{let r=0xffffffff;for(const byte of b){r^=byte;for(let i=0;i<8;i++)
 function chunk(type,payload){const b=Buffer.alloc(payload.length+12);b.writeUInt32BE(payload.length);b.write(type,4);payload.copy(b,8);b.writeUInt32BE(crc(b.subarray(4,b.length-4)),b.length-4);return b;}
 function png(){const w=1179,h=2556,ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(w);ihdr.writeUInt32BE(h,4);ihdr[8]=8;ihdr[9]=2;return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',ihdr),chunk('IDAT',deflateSync(Buffer.alloc((w*3+1)*h))),chunk('IEND',Buffer.alloc(0))]).toString('base64');}
 const meta={actualWorkers:1,ci:{commitHash:checkout,prBaseHash:base,prHref:'https://github.com/'+repo+'/pull/42',buildHref:'https://github.com/'+repo+'/actions/runs/123'},gitCommit:{hash:checkout,subject:'Merge '+head+' into '+base}};
-const config={workers:1,metadata:meta,projects:[{name:'iphone-webkit',metadata:meta,retries:0,repeatEach:1}]};
+const config={version:'1.55.0',workers:1,metadata:meta,projects:[{name:'iphone-webkit',metadata:meta,retries:0,repeatEach:1}]};
 function fixture(group,count){
  const rows=[...group].map((stem,i)=>({stem,title:'fixture '+stem,line:i+1}));
  const add=(stem,title,line)=>rows.push({stem,title,line});
@@ -149,3 +149,57 @@ for (const project of profiles) {
   });
 }
 }
+
+// Captured #567 target FGR iPhone report: Playwright 1.55 raw Babel declaration
+// at 38:1 and original source declaration at 21:1 for exactly this case.
+test('exact iPhone account-profile transformed location alias is source-bound and narrow',()=>{
+ const source=readFileSync(new URL('../../artifacts/dungeon-rpg/tests/account-profile-smoke.spec.mjs',import.meta.url));
+ const title='restored collections, account entry and weekly elite contracts are visible';
+ const file='account-profile-smoke.spec.mjs';
+ const id='7dfda34bce0b54cf29b4-4756fd67fabb660b220c';
+ const x=structuredClone(ar), z=structuredClone(cat);
+ const spec=(report,f=file)=>report.suites.flatMap(s=>s.specs).find(s=>s.file===f);
+ const actual=spec(x), listed=spec(z);
+ Object.assign(actual,{title,id,line:38,column:1});Object.assign(listed,{title,id,line:21,column:1});
+ const joined=(ar=x,brArg=br,catArg=z,accountProfileSource=source,receiptA=ra,receiptB=rb)=>C.join(catArg,ar,brArg,a,receiptA,receiptB,{expectSoloAudio:true,accountProfileSource});
+ assert.equal(C.enumerate(joined()).length,78);
+ assert.equal(spec(joined()).line,38,'preserve raw original report location');
+ const strict=structuredClone(x);spec(strict).line=21;assert.doesNotThrow(()=>joined(strict,br,z,Buffer.from('not matching source')));
+ // Exact captured Playwright version is required for the single alias only.
+ for(const versions of [
+  ['1.56.0','1.56.0','1.56.0'],
+  ['1.55.0','1.56.0','1.55.0'],
+  ['1.56.0','1.56.0','1.55.0'],
+  [undefined,undefined,undefined],
+  ['1.55.0','1.55.0',undefined],
+ ]){
+  const [aa,bb,cc]=[x,br,z].map((r,i)=>{const copy=structuredClone(r);if(versions[i]===undefined)delete copy.config.version;else copy.config.version=versions[i];return copy});
+  assert.throws(()=>joined(aa,bb,cc));
+ }
+ // Strict source-coordinate equality remains legal for other/even absent versions.
+ for(const version of ['1.56.0',undefined]){
+  const [aa,bb,cc]=[strict,br,z].map(r=>{const copy=structuredClone(r);if(version===undefined)delete copy.config.version;else copy.config.version=version;return copy});
+  assert.doesNotThrow(()=>joined(aa,bb,cc));
+ }
+ for(const line of [20,38,39]){const y=structuredClone(x),w=structuredClone(z);spec(y).line=line;spec(w).line=line;assert.throws(()=>joined(y,br,w));}
+ assert.throws(()=>joined(x,br,z,Buffer.concat([source,Buffer.from('\n')])));
+ assert.throws(()=>joined(x,br,z,Buffer.alloc(0)));
+ for(const field of [{line:37},{line:39},{line:40},{column:2},{id:id+'-other'},{title:title+' extra'},{file:'nested/'+file},{file:'armor-balance-smoke.spec.mjs'}]){
+  const y=structuredClone(x);Object.assign(spec(y),field);assert.throws(()=>joined(y));
+ }
+ for(const field of [{line:20},{line:38},{column:2},{id:id+'-other'},{title:title+' extra'},{file:'nested/'+file}]){
+  const y=structuredClone(z);Object.assign(spec(y),field);
+  if(field.line===38){const actualDrift=structuredClone(x);Object.assign(spec(actualDrift),{line:21});assert.throws(()=>joined(actualDrift,br,y));}
+  else assert.throws(()=>joined(x,br,y));
+ }
+ // Catalog and report sharing a different identity must not grant an alias.
+ for(const field of [{id:'different-id'},{title:title+' extra'},{file:'nested/'+file},{file:'armor-balance-smoke.spec.mjs'},{column:2}]){
+  const y=structuredClone(x), w=structuredClone(z);Object.assign(spec(y),field);Object.assign(spec(w),field);assert.throws(()=>joined(y,br,w));
+ }
+ const wrongProfile=structuredClone(x);spec(wrongProfile).tests[0].projectName='android-chromium';assert.throws(()=>joined(wrongProfile));
+ const wrongReceipt=structuredClone(x);assert.throws(()=>joined(wrongReceipt,br,z,source,{...ra,group:'B'}));
+ const other=structuredClone(x), otherCat=structuredClone(z);
+ const otherRow=spec(other,'armor-balance-smoke.spec.mjs'), otherListed=spec(otherCat,'armor-balance-smoke.spec.mjs');
+ Object.assign(otherRow,{title,line:38});Object.assign(otherListed,{title,line:21});assert.throws(()=>joined(other,br,otherCat));
+ const duplicated=structuredClone(x);duplicated.suites[0].specs.push(structuredClone(spec(duplicated)));assert.throws(()=>joined(duplicated));
+});
