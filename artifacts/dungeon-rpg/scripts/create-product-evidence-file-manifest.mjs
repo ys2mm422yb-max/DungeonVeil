@@ -273,7 +273,9 @@ async function selfTest() {
 }
 
 const args = process.argv.slice(2);
-if (args[0] === '--project-budget' && args.length === 2) {
+if (args[0] === '--compression-inventory' && args.length === 2) {
+  console.log(JSON.stringify({ version: 1, files: await collectEntries(path.resolve(args[1])) }));
+} else if (args[0] === '--project-budget' && args.length === 2) {
   console.log(JSON.stringify(await projectBudget(args[1])));
 } else if (args.includes('--self-test')) {
   await selfTest();

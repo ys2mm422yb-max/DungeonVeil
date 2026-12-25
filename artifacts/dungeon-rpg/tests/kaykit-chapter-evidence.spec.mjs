@@ -1,6 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { isDeepStrictEqual } from 'node:util';
 import { test, expect } from '@playwright/test';
 import { waitForPaintedCanvas } from './visual-render-readiness.mjs';
 
@@ -154,11 +155,12 @@ async function wallFrame(page, room) {
     const host = document.querySelector('[data-testid="run-three-host"]');
     const canvas = host?.querySelector('canvas');
     const rect = canvas?.getBoundingClientRect();
+    const impact = canvas?.closest('.dv-light-impact, .dv-heavy-impact');
     let perf = null;
     try { perf = JSON.parse(localStorage.getItem('dungeon-veil-performance') || 'null'); } catch {}
     return { wall, run, expected: host?.dataset.roomPaintExpectedKey, ready: host?.dataset.roomPaintReadyKey,
       canvas: canvas && rect ? { width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height, dpr: devicePixelRatio } : null,
-      perf };
+      impactActive: Boolean(impact), perf };
   });
   expect(frame.wall?.floor).toBe(room);
   expect(frame.run?.floor).toBe(room);
@@ -175,17 +177,117 @@ async function pressWallDirection(page, key, ms) {
   try { await page.waitForTimeout(ms); } finally { await page.keyboard.up(key); }
 }
 
+// Read-only trusted release receipt. Registration happens after mounted game
+// input handlers. The game prevents default only after clearing the actual
+// key and refreshing movement. A reordered/unhandled event fails closed.
+async function installWallReleaseReceipt(page, direction) {
+  const capture = await page.evaluateHandle(direction => {
+    let finish;
+    let down = false;
+    let done = false;
+    const promise = new Promise(resolve => { finish = resolve; });
+    const cleanup = () => {
+      window.removeEventListener('keydown', onDown);
+      window.removeEventListener('keyup', onUp);
+    };
+    const complete = value => {
+      if (done) return;
+      done = true;
+      cleanup();
+      finish(value);
+    };
+    const onDown = event => {
+      if (event.code !== direction || !event.isTrusted) return;
+      if (down || event.repeat || !event.defaultPrevented) {
+        complete(null);
+        return;
+      }
+      down = true;
+    };
+    const onUp = event => {
+      if (event.code !== direction || !event.isTrusted) return;
+      if (!down || event.repeat || !event.defaultPrevented) {
+        complete(null);
+        return;
+      }
+      const wall = window.__dungeonVeilWallEvidence?.();
+      const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+      const host = document.querySelector('[data-testid="run-three-host"]');
+      const canvas = host?.querySelector('canvas');
+      const rect = canvas?.getBoundingClientRect();
+      let perf = null;
+      try { perf = JSON.parse(localStorage.getItem('dungeon-veil-performance') || 'null'); } catch {}
+      complete({ wall, run, expected: host?.dataset.roomPaintExpectedKey, ready: host?.dataset.roomPaintReadyKey,
+        canvas: canvas && rect ? { width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height, dpr: devicePixelRatio } : null,
+        perf });
+    };
+    window.addEventListener('keydown', onDown);
+    window.addEventListener('keyup', onUp);
+    return { promise, cancel: () => complete(null) };
+  }, direction);
+  // This pending read subscribes before the real key is sent and does not
+  // schedule a second renderer evaluate after releasing it.
+  const receipt = capture.evaluate(state => state.promise).catch(() => null);
+  return { capture, receipt };
+}
+async function boundedWallReleaseResult(observed, release, deadline, label) {
+  expect(performance.now(), label).toBeLessThanOrEqual(deadline);
+  const available = Math.floor(deadline - performance.now());
+  expect(available, label).toBeGreaterThan(0);
+  let timer;
+  try {
+    const result = await Promise.race([
+      Promise.all([observed.jsonValue(), release.receipt]),
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), available); }),
+    ]);
+    expect(result, 'bounded post-keyup wall receipt').not.toBeNull();
+    return result;
+  } finally { clearTimeout(timer); }
+}
+async function disposeWallReleaseReceipt(release, observed) {
+  try {
+    await release.capture.evaluate(state => state.cancel());
+  } finally {
+    try { await release.capture.dispose(); } finally { if (observed) await observed.dispose(); }
+  }
+}
+function verifyReleasedWallFrame(frame, room, key) {
+  expect(frame?.wall?.floor).toBe(room);
+  expect(frame?.run?.floor).toBe(room);
+  expect(frame?.run?.status).toBe('playing');
+  expect(frame.wall.key).toBe(key);
+  expect(frame.expected).toBe(key);
+  expect(frame.ready).toBe(key);
+  expect(frame.canvas?.width).toBeGreaterThan(0);
+  expect(frame.canvas?.height).toBeGreaterThan(0);
+}
+// Camera evidence is a renderer-frame sample, whereas runtime snapshot is
+// the actual engine position. Convert the actual player origin with the
+// exact renderer map transform and camera center offset (+0.4 tiles).
+function engineWallPosition(frame, room, key) {
+  const match = /^(\d+):(\d+):(\d+)x(\d+)(?::restart-\d+)?$/.exec(key);
+  expect(match, 'exact committed room map dimensions').not.toBeNull();
+  const [,chapter,floor,width,height] = match.map((v,i)=>i===0?v:Number(v));
+  expect(floor).toBe(room);
+  expect(frame?.run?.chapter).toBe(chapter);
+  expect(frame?.run?.floor).toBe(floor);
+  expect(Number.isSafeInteger(width) && width > 0 && Number.isSafeInteger(height) && height > 0).toBe(true);
+  expect(Number.isFinite(frame.run.playerX) && Number.isFinite(frame.run.playerY)).toBe(true);
+  return { playerX: (frame.run.playerX + 16) / 40 - width / 2 + 0.5,
+    playerZ: (frame.run.playerY + 16) / 40 - height / 2 + 0.5 };
+}
 async function moveWallPlayer(page, room, key, target, axis, initial) {
   // Fixed-axis travel: hold a genuine key while the browser observes first
   // entry into the original ±0.6 band. Host pulse roundtrips exhausted the
   // same six-second budget on tablet AWAY and return despite clear movement.
-  const deadline = Date.now() + 6_000;
+  const deadline = performance.now() + 6_000;
   expect(Number.isFinite(target) && ['playerX', 'playerZ'].includes(axis)).toBe(true);
   // The caller supplies the immediately preceding, verified wallFrame.
   let frame = initial;
   const orth = axis === 'playerX' ? 'playerZ' : 'playerX';
   const orthOrigin = frame.wall[orth];
-  const reached = sample => Math.abs(target-sample.wall[axis]) <= 0.6;
+  const renderReached = sample => Math.abs(target-sample.wall[axis]) <= 0.6;
+  const reached = sample => renderReached(sample) && Math.abs(target-engineWallPosition(sample, room, key)[axis]) <= 0.6;
   const verify = sample => {
     expect(sample.wall.floor).toBe(room);
     expect(sample.run.floor).toBe(room);
@@ -195,108 +297,128 @@ async function moveWallPlayer(page, room, key, target, axis, initial) {
     expect(sample.ready).toBe(key);
     expect(Number.isFinite(sample.wall[axis]) && Number.isFinite(sample.wall[orth])).toBe(true);
     expect(Math.abs(sample.wall[orth]-orthOrigin)).toBeLessThan(0.75);
-    expect(Date.now(), 'bounded fixed-axis input deadline').toBeLessThanOrEqual(deadline);
+    expect(Math.abs(engineWallPosition(sample, room, key)[orth]-orthOrigin)).toBeLessThan(0.75);
+    expect(performance.now(), 'bounded fixed-axis input deadline').toBeLessThanOrEqual(deadline);
   };
   verify(frame);
   // An already-in-band initial frame cannot certify travel without a fresh read.
-  if (reached(frame)) {
+  if (renderReached(frame)) {
     frame = await wallFrame(page, room);
     verify(frame);
     if (reached(frame)) return frame;
   }
-  for (let hold = 0; hold < 20 && Date.now() < deadline; hold++) {
+  for (let hold = 0; hold < 20 && performance.now() < deadline; hold++) {
     if (reached(frame)) return frame;
     const start = frame.wall[axis];
-    const sign = target > start ? 1 : -1;
+    const actualStart = engineWallPosition(frame, room, key)[axis];
+    const sign = target > actualStart ? 1 : -1;
+    // Both samples must be unambiguously on the same side of the original
+    // band. A modest renderer lag never changes the correction direction.
+    expect(sign*(target-actualStart), 'actual release outside target band').toBeGreaterThan(0.6);
+    expect(sign*(target-start), 'rendered release agrees with actual direction').toBeGreaterThan(0.6);
     const direction = sign > 0 ? (axis === 'playerX' ? 'ArrowRight' : 'ArrowDown')
       : (axis === 'playerX' ? 'ArrowLeft' : 'ArrowUp');
+    const release = await installWallReleaseReceipt(page, direction);
     let observed;
     try {
-      await page.keyboard.down(direction);
-      const available = deadline - Date.now();
-      expect(available, 'bounded fixed-axis input deadline').toBeGreaterThan(0);
-      observed = await page.waitForFunction(({ floor, key, target, axis, orth, orthOrigin, start, sign }) => {
-        const wall = window.__dungeonVeilWallEvidence?.();
-        const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
-        const host = document.querySelector('[data-testid="run-three-host"]');
-        if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
-          run.status !== 'playing' || wall.key !== key ||
-          host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
-          !Number.isFinite(wall[axis]) || !Number.isFinite(wall[orth]) ||
-          Math.abs(wall[orth]-orthOrigin) >= 0.75 || sign*(wall[axis]-start) < -0.6) return 'invalid';
-        // Stop for first band entry or a crossing. Keyup latency may move
-        // another step, so only the real post-keyup frame can pass the band.
-        return sign*(wall[axis]-target) >= -0.6 ? 'entered-or-crossed' : false;
-      }, { floor: room, key, target, axis, orth, orthOrigin, start, sign }, { polling: 'raf', timeout: available });
+      expect(performance.now(), 'bounded fixed-axis input deadline').toBeLessThan(deadline);
+      try {
+        await page.keyboard.down(direction);
+        const available = Math.floor(deadline - performance.now());
+        expect(available, 'bounded fixed-axis input deadline').toBeGreaterThan(0);
+        observed = await page.waitForFunction(({ floor, key, target, axis, orth, orthOrigin, start, sign }) => {
+          const wall = window.__dungeonVeilWallEvidence?.();
+          const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+          const host = document.querySelector('[data-testid="run-three-host"]');
+          if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
+            run.status !== 'playing' || wall.key !== key ||
+            host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
+            !Number.isFinite(wall[axis]) || !Number.isFinite(wall[orth]) ||
+            Math.abs(wall[orth]-orthOrigin) >= 0.75 || sign*(wall[axis]-start) < -0.6) return 'invalid';
+          // Stop for first band entry or a crossing. Keyup latency may move
+          // another step, so only the real post-keyup frame can pass the band.
+          return sign*(wall[axis]-target) >= -0.6 ? 'entered-or-crossed' : false;
+        }, { floor: room, key, target, axis, orth, orthOrigin, start, sign }, { polling: 'raf', timeout: available });
+      } finally {
+        await page.keyboard.up(direction);
+      }
+      const [reachedResult, releasedFrame] = await boundedWallReleaseResult(observed, release, deadline, 'bounded fixed-axis input deadline');
+      expect(reachedResult, 'bounded real-input movement reached target').toBe('entered-or-crossed');
+      frame = releasedFrame;
+      verifyReleasedWallFrame(frame, room, key);
+      verify(frame);
+      if (reached(frame)) return frame;
+      // A real overshoot can be corrected only in the opposite direction
+      // under the same deadline and hold cap. Stalled/wrong-way movement fails.
+      const actual = engineWallPosition(frame, room, key);
+      expect(sign*(frame.wall[axis]-target), 'fixed-axis input crossed target before correction').toBeGreaterThan(0.6);
+      expect(sign*(actual[axis]-target), 'actual release crossed target before correction').toBeGreaterThan(0.6);
     } finally {
-      await page.keyboard.up(direction);
+      await disposeWallReleaseReceipt(release, observed);
     }
-    try {
-      expect(Date.now(), 'bounded fixed-axis input deadline').toBeLessThanOrEqual(deadline);
-      expect(await observed.jsonValue(), 'bounded real-input movement reached target').toBe('entered-or-crossed');
-    } finally {
-      await observed.dispose();
-    }
-    frame = await wallFrame(page, room);
-    verify(frame);
-    if (reached(frame)) return frame;
-    // A real overshoot can be corrected only in the opposite direction
-    // under the same deadline and hold cap. Stalled/wrong-way movement fails.
-    expect(sign*(frame.wall[axis]-target), 'fixed-axis input crossed target before correction').toBeGreaterThan(0.6);
   }
   verify(frame);
   expect(reached(frame), 'bounded real-input movement reached target').toBe(true);
   return frame;
 }
 
-// Away proof uses one real held key with browser-side sampling. Six separate
-// host pulse roundtrips exhausted the tablet's six-second budget at +4.4.
 async function moveWallAway(page, room, key, x, z) {
-  const deadline = Date.now() + 6_000;
+  // Install a read-only one-shot listener before timing the real journey.
+  // The already-mounted game window handler prevents default only after
+  // clearing its actual movement key. A missing/early/stale receipt fails.
+  const release = await installWallReleaseReceipt(page, 'ArrowRight');
+  const deadline = performance.now() + 6_000;
   let observed;
-  const initial = await page.evaluate(({ floor, key, x, z }) => {
-    const wall = window.__dungeonVeilWallEvidence?.();
-    const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
-    const host = document.querySelector('[data-testid="run-three-host"]');
-    return !!wall && !!run && wall.floor === floor && run.floor === floor &&
-      run.status === 'playing' && wall.key === key &&
-      host?.dataset.roomPaintExpectedKey === key && host?.dataset.roomPaintReadyKey === key &&
-      Math.abs(wall.playerX-x) <= 0.6 && Math.abs(wall.playerZ-z) < 0.75;
-  }, { floor: room, key, x, z });
-  expect(initial, 'current near wall position before held input').toBe(true);
-  expect(Date.now(), 'bounded wall-away input deadline').toBeLessThan(deadline);
   try {
-    await page.keyboard.down('ArrowRight');
-    const available = deadline - Date.now();
-    expect(available, 'bounded wall-away input deadline').toBeGreaterThan(0);
-    observed = await page.waitForFunction(({ floor, key, x, z }) => {
+    const initial = await page.evaluate(({ floor, key, x, z }) => {
       const wall = window.__dungeonVeilWallEvidence?.();
       const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
       const host = document.querySelector('[data-testid="run-three-host"]');
-      if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
-        run.status !== 'playing' || wall.key !== key ||
-        host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
-        !Number.isFinite(wall.playerX) || !Number.isFinite(wall.playerZ) ||
-        Math.abs(wall.playerZ-z) >= 0.75 || wall.playerX-x > 6.3 ||
-        wall.playerX-x < -0.6) return 'invalid';
-      return wall.playerX-x > 4.5 ? 'reached' : false;
-    }, { floor: room, key, x, z }, { polling: 'raf', timeout: available });
+      const near = !!wall && !!run && wall.floor === floor && run.floor === floor &&
+        run.status === 'playing' && wall.key === key &&
+        host?.dataset.roomPaintExpectedKey === key && host?.dataset.roomPaintReadyKey === key &&
+        Math.abs(wall.playerX-x) <= 0.6 && Math.abs(wall.playerZ-z) < 0.75;
+      return { near, run };
+    }, { floor: room, key, x, z });
+    expect(initial.near, 'current near wall position before held input').toBe(true);
+    const actualInitial = engineWallPosition(initial, room, key);
+    expect(Math.abs(actualInitial.playerX-x), 'actual initial near X').toBeLessThanOrEqual(0.6);
+    expect(Math.abs(actualInitial.playerZ-z), 'actual initial near Z').toBeLessThan(0.75);
+    expect(performance.now(), 'bounded wall-away input deadline').toBeLessThan(deadline);
+    try {
+      await page.keyboard.down('ArrowRight');
+      const available = Math.floor(deadline - performance.now());
+      expect(available, 'bounded wall-away input deadline').toBeGreaterThan(0);
+      observed = await page.waitForFunction(({ floor, key, x, z }) => {
+        const wall = window.__dungeonVeilWallEvidence?.();
+        const run = window.__dungeonVeilRuntimeEvidence?.snapshot();
+        const host = document.querySelector('[data-testid="run-three-host"]');
+        if (!wall || !run || wall.floor !== floor || run.floor !== floor ||
+          run.status !== 'playing' || wall.key !== key ||
+          host?.dataset.roomPaintExpectedKey !== key || host?.dataset.roomPaintReadyKey !== key ||
+          !Number.isFinite(wall.playerX) || !Number.isFinite(wall.playerZ) ||
+          Math.abs(wall.playerZ-z) >= 0.75 || wall.playerX-x > 6.3 ||
+          wall.playerX-x < -0.6) return 'invalid';
+        return wall.playerX-x > 4.5 ? 'reached' : false;
+      }, { floor: room, key, x, z }, { polling: 'raf', timeout: available });
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+    const [reached, frame] = await boundedWallReleaseResult(observed, release, deadline, 'bounded wall-away proof deadline');
+    expect(reached, 'bounded real-input movement reached target').toBe('reached');
+    verifyReleasedWallFrame(frame, room, key);
+    expect(frame.wall.playerX-x).toBeGreaterThan(4.5);
+    expect(frame.wall.playerX-x).toBeLessThanOrEqual(6.3);
+    expect(Math.abs(frame.wall.playerZ-z)).toBeLessThan(0.75);
+    const actual = engineWallPosition(frame, room, key);
+    expect(actual.playerX-x).toBeGreaterThan(4.5);
+    expect(actual.playerX-x).toBeLessThanOrEqual(6.3);
+    expect(Math.abs(actual.playerZ-z)).toBeLessThan(0.75);
+    expect(performance.now(), 'bounded wall-away proof deadline').toBeLessThanOrEqual(deadline);
+    return frame;
   } finally {
-    await page.keyboard.up('ArrowRight');
+    await disposeWallReleaseReceipt(release, observed);
   }
-  try {
-    expect(Date.now(), 'bounded wall-away input deadline').toBeLessThanOrEqual(deadline);
-    expect(await observed.jsonValue(), 'bounded real-input movement reached target').toBe('reached');
-  } finally {
-    await observed.dispose();
-  }
-  const frame = await wallFrame(page, room);
-  expect(frame.wall.key).toBe(key);
-  expect(frame.wall.playerX-x).toBeGreaterThan(4.5);
-  expect(frame.wall.playerX-x).toBeLessThanOrEqual(6.3);
-  expect(Math.abs(frame.wall.playerZ-z)).toBeLessThan(0.75);
-  expect(Date.now(), 'bounded wall-away proof deadline').toBeLessThanOrEqual(deadline);
-  return frame;
 }
 
 // Room10's clear central approach corridor is x[-4,4], z[2.5,13].
@@ -513,9 +635,15 @@ async function focusedChapterJourney(page, testInfo, room) {
   receipt.combat = await captureWallFrame(page, testInfo, room, 'combat', key);
   await expect.poll(async () => {
     const frame = await wallFrame(page, room);
-    return frame.wall.key === key && frame.perf?.floor === room && frame.perf.at > (baseline.perf?.at || 0);
+    // getBoundingClientRect includes the deliberate 105/195ms combat-impact
+    // transform. Keep the exact canvas invariant, but bind it to the same
+    // quiescent frame that satisfies the current room/performance conditions.
+    if (frame.impactActive || frame.wall.key !== key || frame.perf?.floor !== room
+      || !(frame.perf.at > (baseline.perf?.at || 0)) || !isDeepStrictEqual(frame.canvas, baseline.canvas)) return false;
+    receipt.final = frame;
+    return true;
   }, { timeout: 3_000, intervals: [100, 200, 300] }).toBe(true);
-  receipt.final = await wallFrame(page, room);
+  expect(receipt.final.impactActive).toBe(false);
   expect(receipt.final.canvas).toEqual(baseline.canvas);
   expect(receipt.final.perf?.floor).toBe(room);
   await testInfo.attach(`room-${room}-wall-receipt.json`, { body: Buffer.from(JSON.stringify(receipt)), contentType: 'application/json' });

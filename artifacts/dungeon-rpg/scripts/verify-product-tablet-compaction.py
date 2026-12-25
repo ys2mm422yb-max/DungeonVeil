@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Source-only regression for the exact integrated compactor and collector."""
+import hashlib
+import importlib.util
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import zlib
+
+paths = [pathlib.Path(p).resolve() for p in sys.argv[1:]]
+if len(paths) != 3:
+    raise SystemExit("usage: fixture.py compact-product-evidence-png.py create-product-evidence-file-manifest.mjs .github/workflows/product-autopilot-qa.yml")
+spec = importlib.util.spec_from_file_location("compactor", paths[0])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def png(seed, split):
+    width, height = 400, 60
+    raw = b"".join(b"\0" + bytes([seed, 73, 128])*width for _ in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    z = zlib.compress(raw, 0)
+    return m.PNG + m.chunk(b"IHDR", header) + m.chunk(b"IDAT", z[:split]) + m.chunk(b"IDAT", z[split:]) + m.chunk(b"IEND", b"")
+
+with tempfile.TemporaryDirectory() as t:
+    base = pathlib.Path(t).resolve()
+    root = base/"evidence"
+    root.mkdir()
+    guard = base/"guard"
+    guard.mkdir(mode=0o700)
+    marker = guard/"uncertain"
+    a, b, c = [root/f"visual-{name}.png" for name in "abc"]
+    a.write_bytes(png(9, 100))
+    b.write_bytes(png(9, 101))
+    c.write_bytes(png(17, 100))
+    (root/"irrelevant.png").write_bytes(png(21, 100))
+    snapshots = {x.name:x.read_bytes() for x in root.iterdir()}
+    before = m.inventory_at(root, paths[1])
+    assert len(before["files"]) == 3
+    assert a.read_bytes()!=b.read_bytes()
+    assert m.projected_budget(root, paths[1]) > 200000
+    calls=[]
+    def compress(raw, maximum):
+        calls.append(hashlib.sha256(raw).hexdigest())
+        return zlib.compress(raw, 9)
+    # Force proposal no-fit and cache-aware staged fallback. A and B have
+    # equal decoded scanlines but distinct original IDAT grouping. Neither
+    # may collapse into the other canonical SHA group.
+    fit = m.guarded_optional_cli(root, paths[1], 7*1024**2, 200000, marker, compress_override=compress)
+    assert fit and not marker.exists()
+    assert a.read_bytes()==snapshots[a.name] and b.read_bytes()==snapshots[b.name]
+    assert c.read_bytes()!=snapshots[c.name]
+    assert m.inflate(m.parse(c.read_bytes()))==m.inflate(m.parse(snapshots[c.name]))
+    assert (root/"irrelevant.png").read_bytes()==snapshots["irrelevant.png"]
+    assert m.preserve_group_relation(before,m.inventory_at(root,paths[1]))
+    assert len(calls)==3, calls
+    assert m.projected_budget(root,paths[1])<=200000
+    # Check deadline expires after encoding but before first file replace.
+    d=root/"visual-d.png"; d.write_bytes(png(99,100)); exact=d.read_bytes()
+    class DeadlineAfterEncode:
+        calls=0
+        def remaining(self):
+            self.calls+=1
+            if self.calls>=2: raise TimeoutError("synthetic deadline")
+            return 10
+    separate=base/"deadline"; separate.mkdir()
+    only=separate/"visual-d.png"; only.write_bytes(exact)
+    try:
+        m.run(separate,1,minimum_size=1,compress_override=compress,deadline=DeadlineAfterEncode())
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("deadline after encode did not stop write")
+    assert only.read_bytes()==exact
+    # The canonical collector and optional workflow guard never alter source
+    # when only requesting inventory/budget projection.
+    assert not marker.exists()
+    print("V4 integration fixture: canonical collision identity, one compression per original, missing marker, excluded path and deadline before replacement PASS")
+
+# Append to existing fixture.py after the collision/deadline fixture.
+# Execute the actual workflow Bash rather than duplicating its marker logic.
+def workflow_step(source, name):
+    lines = source.splitlines()
+    heading = "      - name: " + name
+    starts = [i for i,line in enumerate(lines) if line == heading]
+    assert len(starts) == 1, (name, starts)
+    start = starts[0]
+    end = next((i for i in range(start+1, len(lines)) if lines[i].startswith("      - ")), len(lines))
+    return lines[start:end]
+
+def workflow_shell(source, name):
+    step = workflow_step(source, name)
+    starts = [i for i,line in enumerate(step) if line == "        run: |"]
+    assert len(starts) == 1, (name, starts)
+    result = []
+    for line in step[starts[0]+1:]:
+        if line.strip() and not line.startswith("          "):
+            break
+        result.append(line[10:])
+    assert result
+    return "\n".join(result) + "\n"
+
+def assert_condition(source, name, condition):
+    assert [line for line in workflow_step(source, name) if line.startswith("        if: ")] == ["        if: "+condition], name
+
+import os
+workflow = paths[2].read_text()
+stock = "steps.product-tests.outcome == 'success'"
+guard_ok = "steps.product-tablet-guard.outcome == 'success'"
+for name in ("Generate deterministic evidence file manifest", "Enforce successful product evidence budget", "Upload successful portrait screenshots and review video"):
+    assert_condition(workflow,name,stock+" && "+guard_ok)
+for name in ("Prove product evidence composition manifests exist", "Upload product evidence composition manifests"):
+    assert_condition(workflow,name,"always() && "+stock+" && "+guard_ok)
+assert_condition(workflow,"Emit optional original Product Draft evidence descriptor","success() && "+stock+" && "+guard_ok+" && steps.product-reuse-inputs.outcome == 'success'")
+assert_condition(workflow,"Preserve optional immutable Product Draft evidence descriptor","success() && steps.product-reuse-emit.outcome == 'success'")
+assert_condition(workflow,"Upload optional original raw Product terminal source","success() && steps.product-terminal.outcome == 'success' && steps.product-fgr-raw-death.outcome == 'success' && steps.product-fgr-raw-upload-budget.outcome == 'success'")
+
+guard_shell = workflow_shell(workflow,"Verify Product evidence mutation guard")
+terminal_shell = workflow_shell(workflow,"Prove required Product terminal coverage")
+with tempfile.TemporaryDirectory() as t:
+    temp = pathlib.Path(t).resolve()
+    directory = temp/"dv-product-tablet-png-guard-1-1"
+    directory.mkdir()
+    marker = directory/"uncertain"
+    base_env = dict(os.environ,RUNNER_TEMP=str(temp),GITHUB_RUN_ID="1",GITHUB_RUN_ATTEMPT="1",BROWSER_PROJECT="android-tablet-chromium",STOCK_OUTCOME="success",OPTIONAL_OUTCOME="success",TABLET_OPTIONAL_OUTCOME="success",TABLET_GUARD_OUTCOME="success")
+    # Python terminal is deliberately a sentinel for continuation, not a
+    # replacement for existing terminal.py tests. Bash itself remains exact.
+    sentinel = 'python3() { printf "TERMINAL_CALLED\\n"; }\n'
+    def execute(shell, env=None, terminal=False, accepted=True):
+        result = subprocess.run(["bash","-c",(sentinel if terminal else "")+shell],env=base_env if env is None else env,text=True,capture_output=True,timeout=5)
+        assert (result.returncode==0)==accepted, (terminal,accepted,result.returncode,result.stdout,result.stderr)
+        if terminal:
+            assert ("TERMINAL_CALLED" in result.stdout)==accepted, (accepted,result.stdout,result.stderr)
+    for state in ("absent","regular","dangling"):
+        if state=="regular": marker.write_text("unverified")
+        if state=="dangling": marker.symlink_to(directory/"never-exists")
+        for terminal,shell in ((False,guard_shell),(True,terminal_shell)):
+            execute(shell,terminal=terminal,accepted=state=="absent")
+        if state!="absent": marker.unlink()
+    execute(guard_shell,dict(base_env,OPTIONAL_OUTCOME="failure"),accepted=False)
+    execute(terminal_shell,dict(base_env,TABLET_OPTIONAL_OUTCOME="failure"),terminal=True,accepted=False)
+    execute(terminal_shell,dict(base_env,TABLET_GUARD_OUTCOME="failure"),terminal=True,accepted=False)
+    # Admission is deliberately confined to successful stock tablet work;
+    # normal other-device and accepted-reuse terminal behavior is unchanged.
+    marker.symlink_to(directory/"never-exists")
+    execute(guard_shell,dict(base_env,BROWSER_PROJECT="iphone-webkit",OPTIONAL_OUTCOME="skipped"))
+    execute(terminal_shell,dict(base_env,BROWSER_PROJECT="iphone-webkit",TABLET_OPTIONAL_OUTCOME="skipped",TABLET_GUARD_OUTCOME="skipped"),terminal=True)
+    execute(terminal_shell,dict(base_env,STOCK_OUTCOME="skipped",TABLET_OPTIONAL_OUTCOME="skipped",TABLET_GUARD_OUTCOME="skipped"),terminal=True)
+print("Actual workflow shell guard: regular + dangling marker veto, non-tablet/reuse unaffected, explicit downstream success conditions PASS")
+# Scaled cap reproduces the stale-savings cutoff: after B invalidates A,
+# A's earlier apparent saving must not stop the valid D candidate.
+import random
+
+def varied_png(width,height,seed,split):
+    rng = random.Random(seed)
+    raw = b"".join(b"\0"+bytes(rng.randrange(5) for _ in range(width*3)) for _ in range(height))
+    value = zlib.compress(raw,0)
+    header = struct.pack(">IIBBBBB",width,height,8,2,0,0,0)
+    return m.PNG+m.chunk(b"IHDR",header)+m.chunk(b"IDAT",value[:split])+m.chunk(b"IDAT",value[split:])+m.chunk(b"IEND",b"")
+
+def verify_scaled_collision():
+    with tempfile.TemporaryDirectory() as t:
+        temp = pathlib.Path(t).resolve()
+        root = temp/"evidence"
+        root.mkdir()
+        private = temp/"guard"
+        private.mkdir(mode=0o700)
+        marker = private/"uncertain"
+        specs = {"visual-a.png":(500,80,1,100),"visual-b.png":(500,80,1,200),"visual-c.png":(400,75,2,100),"visual-d.png":(400,70,3,100),"excluded.png":(100,30,8,64)}
+        original = {name:varied_png(*args) for name,args in specs.items()}
+        for name,value in original.items():
+            (root/name).write_bytes(value)
+        before = m.inventory_at(root,paths[1])
+        budget = m.projected_budget(root,paths[1])
+        compressed = {name:m.compact(value,lambda x,y:zlib.compress(x,9)) for name,value in original.items()}
+        delta = {name:len(value)-len(compressed[name]) for name,value in original.items()}
+        cap = budget-delta["visual-c.png"]-delta["visual-d.png"]+1
+        calls=[]
+        def compress(raw,maximum):
+            calls.append(hashlib.sha256(raw).hexdigest())
+            return zlib.compress(raw,9)
+        cache = m.ExactCandidateCache(before,16*1024**2)
+        previous = m.MAX_PRODUCT_BYTES
+        m.MAX_PRODUCT_BYTES=cap
+        try:
+            fit = m.staged_legacy_fallback(root,paths[1],delta["visual-a.png"]+1,1,marker,cache,m.Deadline(30),compress_override=compress)
+        finally:
+            m.MAX_PRODUCT_BYTES=previous
+        after = {name:(root/name).read_bytes() for name in original}
+        assert fit, ("stale-saving cutoff failed feasible budget",budget,cap,len(calls),after==original)
+        assert all(after[name]==original[name] for name in ("visual-a.png","visual-b.png","excluded.png"))
+        assert all(after[name]==compressed[name] for name in ("visual-c.png","visual-d.png"))
+        assert not marker.exists() and m.preserve_group_relation(before,m.inventory_at(root,paths[1]))
+        assert m.projected_budget(root,paths[1])<=cap and len(calls)==4
+        print("Scaled stale-savings regression PASS",budget,cap,m.projected_budget(root,paths[1]),"calls",len(calls))
+
+verify_scaled_collision()
