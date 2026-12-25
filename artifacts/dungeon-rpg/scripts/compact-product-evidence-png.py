@@ -143,7 +143,90 @@ def initial_worker_pass(root, workers, budget_script, budget_limit):
                  budget_limit)
 
 
-def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0, cache=None, compress_override=None, backup=None, deadline=None):
+# Two killable child processes; only private candidate files are writable by
+# workers. The parent owns all cache, stage and live-root operations.
+FINAL_RESERVE_SECONDS = 30.0
+ROLLBACK_RESERVE_SECONDS = 8.0
+
+def lossless_worker(data, destination):
+    compress, release = libdeflate_scope()
+    try:
+        result = compact(data, compress)
+        with open(destination, 'xb') as f:
+            f.write(result)
+    finally:
+        release()
+
+def parallel_batch(items, deadline, reserve, target=lossless_worker):
+    import multiprocessing
+    context = multiprocessing.get_context('fork')
+    if not 0 < len(items) <= 2:
+        raise ValueError('Invalid worker batch size')
+    if deadline.remaining() <= reserve:
+        return None
+    with tempfile.TemporaryDirectory(prefix='.lossless-workers-') as tmp:
+        jobs = []
+        try:
+            for index,(identity,data) in enumerate(items):
+                destination = Path(tmp)/str(index)
+                worker = context.Process(target=target,args=(data,destination),daemon=True)
+                worker.start()
+                jobs.append((identity,data,destination,worker))
+            for _,_,_,worker in jobs:
+                remaining = deadline.remaining()-reserve
+                if remaining <= 0:return None
+                worker.join(remaining)
+                if worker.is_alive():return None
+                if worker.exitcode != 0:raise ValueError('Lossless worker failed')
+            results={}
+            for identity,data,destination,_ in jobs:
+                if destination.is_symlink() or not destination.is_file() or not 0 < destination.stat().st_size <= len(data):
+                    raise ValueError('Malformed lossless worker result')
+                candidate=destination.read_bytes()
+                if candidate!=data and (len(candidate)>=len(data) or inflate(parse(candidate))!=inflate(parse(data)) or [x[2] for x in parse(candidate) if x[0]!=b'IDAT']!=[x[2] for x in parse(data) if x[0]!=b'IDAT']):
+                    raise ValueError('Worker result not exact lossless candidate')
+                results[identity]=candidate
+            if deadline.remaining() <= reserve:return None
+            return results
+        finally:
+            # Kill and join before removing private outputs or resuming proof.
+            # No running worker may outlive this batch (including failures).
+            for _,_,_,worker in jobs:
+                if worker.is_alive():worker.kill()
+            for _,_,_,worker in jobs:
+                worker.join()
+                worker.close()
+
+def guarded_candidates(files, root, cache, deadline, reserve, worker_target):
+    # Ordered batches are quiescent before serial application. Only exact
+    # cache misses are compressed, once per original identity within a batch.
+    iterator=iter(files)
+    while deadline.remaining()>reserve:
+        batch=[]
+        for _ in range(2):
+            try:size,path=next(iterator)
+            except StopIteration:break
+            data=path.read_bytes()
+            relative=path.relative_to(root).as_posix()
+            identity=(len(data),sha(data))
+            if size!=len(data) or cache.originals.get(relative)!=identity:
+                raise ValueError('Stale worker source identity')
+            batch.append((size,path,data,identity))
+        if not batch:return
+        misses={}
+        for _,path,data,identity in batch:
+            if cache.take(path.relative_to(root).as_posix(),data,root) is None:
+                misses.setdefault(identity,data)
+        results=parallel_batch(list(misses.items()),deadline,reserve,target=worker_target) if misses else {}
+        if results is None:return
+        for size,path,data,identity in batch:
+            if deadline.remaining()<=reserve:return
+            if path.read_bytes()!=data:raise ValueError('Worker source changed before ordered application')
+            yield size,path,data,results.get(identity)
+
+def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_limit=None, budget_seconds=3.0, cache=None, compress_override=None, backup=None, deadline=None, guarded_budget_only=False, worker_target=None, final_reserve=FINAL_RESERVE_SECONDS):
+    if guarded_budget_only and (cache is None or backup is None or deadline is None or budget_check is None):
+        raise ValueError('Exact budget-only pass requires isolated guarded stage and projection')
     if cache is not None and backup is None:
         raise ValueError('Fallback cache requires verified original backup')
     if (budget_check is None) != (budget_limit is None):
@@ -156,7 +239,7 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
             return False
         started = time.monotonic()
         try:
-            if budget_remaining <= 0:
+            if budget_remaining <= 0 or worker_target is not None and deadline.remaining()<=final_reserve:
                 raise TimeoutError('Aggregate optional projection budget exhausted')
             total = budget_check(root, budget_remaining)
             if time.monotonic() - started > budget_remaining:
@@ -167,40 +250,42 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
                 print(f'Exact projected curated evidence budget fits: {total} <= {budget_limit}; leaving remaining PNGs unchanged', flush=True)
                 return True
         except Exception as exc:
-            print(f'Optional budget projection unavailable; retaining legacy full savings target ({type(exc).__name__})', flush=True)
+            print(f'Optional budget projection unavailable; retaining {"bounded eligible stage" if guarded_budget_only else "legacy full savings target"} ({type(exc).__name__})', flush=True)
             budget_active = False
         finally:
             budget_remaining -= time.monotonic() - started
         return False
+    if worker_target is not None and (not guarded_budget_only or not 0 < final_reserve):
+        raise ValueError('Parallel workers require guarded stage and reserve')
+    if worker_target is not None and deadline.remaining()<=final_reserve:return
     if budget_met():
         return
-    lib = ctypes.CDLL('libdeflate.so.0')
-    lib.libdeflate_alloc_compressor.argtypes = [ctypes.c_int]
-    lib.libdeflate_alloc_compressor.restype = ctypes.c_void_p
-    lib.libdeflate_free_compressor.argtypes = [ctypes.c_void_p]
-    lib.libdeflate_zlib_compress.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t]
-    lib.libdeflate_zlib_compress.restype = ctypes.c_size_t
-    encoder = lib.libdeflate_alloc_compressor(11)
-    if not encoder:
-        raise RuntimeError('Cannot allocate lossless compressor')
-    def compress(raw, maximum):
-        dst = ctypes.create_string_buffer(maximum)
-        n = lib.libdeflate_zlib_compress(encoder, raw, len(raw), dst, len(dst))
-        return dst.raw[:n] if n else b''
-    if compress_override is not None:compress=compress_override
+    if worker_target is None:
+        compress,release=libdeflate_scope()
+        if compress_override is not None:compress=compress_override
+    else:
+        def compress(raw,maximum):
+            raise ValueError('Missing prepared exact worker result')
+        def release():pass
     saved = 0
     count = 0
     staged_savings = {}
     try:
         files = [(f.stat().st_size,f) for f in root.rglob('*.png') if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(root)]
-        for size,path in sorted(files,key=lambda pair: (-pair[0],str(pair[1]))):
+        eligible=sorted(files,key=lambda pair: (-pair[0],str(pair[1])))
+        if worker_target is not None:
+            eligible=[(size,path) for size,path in eligible if minimum_size<=size<=MAX_FILE]
+            candidates=guarded_candidates(eligible,root,cache,deadline,final_reserve,worker_target)
+        else:
+            candidates=((size,path,None,None) for size,path in eligible)
+        for size,path,prepared,precomputed in candidates:
             if deadline is not None: deadline.remaining()
-            if saved >= savings_target or size < minimum_size:
+            if (not guarded_budget_only and saved >= savings_target) or size < minimum_size:
                 break
             if size > MAX_FILE:
                 continue
-            data = path.read_bytes()
-            result = compact_for_fallback(path.relative_to(root).as_posix(),data,compress,cache,root) if cache is not None else compact(data, compress)
+            data = path.read_bytes() if prepared is None else prepared
+            result = compact_for_fallback(path.relative_to(root).as_posix(),data,compress,cache,root,precomputed=precomputed) if cache is not None else compact(data, compress)
             if deadline is not None: deadline.remaining()
             # A newly discovered collision invalidates any earlier positives
             # in that identity class. Restore immediately, BEFORE either
@@ -231,13 +316,17 @@ def run(root, savings_target, minimum_size=64*1024, budget_check=None, budget_li
             saved += delta
             count += 1
             print(f'{path.name}: {len(data)} -> {len(result)}; sum {saved}', flush=True)
-            # Recount after bounded groups to avoid hashing the unchanged
-            # original media on every individual replacement. Never exceed
-            # the original savings target; projection failure does not alter it.
-            if count % 8 == 0 and budget_met():
+            # Recount after bounded groups, and at the dynamic raw-savings
+            # checkpoint on guarded stage only. Raw saved bytes can count an
+            # exact duplicate more than once, and omit manifest effects: they
+            # must never terminate that stage. Only exact projection, eligible
+            # exhaustion or the existing deadline may do so. Standalone legacy
+            # callers retain their original fixed savings cutoff.
+            crossed_checkpoint = guarded_budget_only and saved >= savings_target > saved - delta
+            if (count % 8 == 0 or crossed_checkpoint) and budget_met():
                 break
     finally:
-        lib.libdeflate_free_compressor(encoder)
+        release()
     print(f'Lossless IDAT pass: {count} PNGs, {saved} bytes saved; required evidence unchanged', flush=True)
 
 def self_test():
@@ -425,12 +514,12 @@ def preserve_group_relation(before,after):
             raise ValueError('Canonical equivalence group/winner map changed')
         forward[src]=dest;reverse[dest]=src
     return True
-def compact_for_fallback(path,data,compress,cache,stage=None):
+def compact_for_fallback(path,data,compress,cache,stage=None,precomputed=None):
     candidate=cache.take(path,data,stage)
     if candidate is not None:return candidate
     old_hash=sha(data)
     if cache.originals.get(path)!=(len(data),old_hash):raise ValueError('Stale or noncanonical fallback path')
-    candidate=compact(data,compress)
+    candidate=compact(data,compress) if precomputed is None else precomputed
     paths=[p for p,(_,h) in cache.originals.items() if h==old_hash]
     try:cache.offer(paths,data,candidate,spill_path=path if stage is not None else None)
     except IdentityCollision:return data # keep original bytes, restore any earlier staged collision
@@ -483,13 +572,13 @@ def replace_bytes(path, value, mode):
         Path(tmp).unlink(missing_ok=True)
 
 def curated_transaction(root,script,compress,budget_limit,replace=replace_bytes,
-                        max_groups=16,max_saved_memory=16*1024**2, cache=None, plan_seconds=20.0, deadline=None, initial_inventory=None):
+                        max_groups=16,max_saved_memory=16*1024**2, cache=None, plan_seconds=20.0, deadline=None, initial_inventory=None, final_reserve=0):
     # Call only on quiescent private CI evidence directory, before mandatory
     # canonical manifest creation. True indicates exact budget fit; False
     # indicates verified no change, so run unchanged legacy pass.
     root=root.resolve(strict=True); script=script.resolve(strict=True)
     original=None; journal={}; touched=[]; deadline=deadline or Deadline(plan_seconds)
-    def snapshot(): return inventory_at(root,script)
+    def snapshot(): return inventory_at(root,script,deadline.remaining())
     def verified_fallback():
         if original is not None and snapshot()!=original: raise RollbackUnverified('Source differs from inventory after fallback')
         return False
@@ -513,7 +602,7 @@ def curated_transaction(root,script,compress,budget_limit,replace=replace_bytes,
                 raise ValueError('Stage differs from actual inventory')
             changes={}
             for sha,size,paths in groups[:max_groups]:
-                deadline.remaining()
+                if deadline.remaining()<=final_reserve:break
                 if size>MAX_FILE or memory+2*size*len(paths)>max_saved_memory: continue
                 group={}
                 for name in paths:
@@ -539,15 +628,16 @@ def curated_transaction(root,script,compress,budget_limit,replace=replace_bytes,
                     planned=next(new for paths,new in changes.items() if name in paths)
                     if e['sha256']!=digest(planned) or e['bytes']!=len(planned) or e.get('png')!=entries[name].get('png'): raise ValueError('Stage PNG identity mismatch')
                 elif e!=entries[name]: raise ValueError('Unexpected staged mutation')
-            if not changes or projected_budget(stage,script,deadline.remaining())>budget_limit: return verified_fallback()
+            if not changes or deadline.remaining()<=final_reserve or projected_budget(stage,script,deadline.remaining())>budget_limit: return verified_fallback()
             deadline.remaining()
             if inventory_at(root,script,deadline.remaining())!=original: raise RollbackUnverified('Live originals changed before commit')
-            deadline.remaining()
+            if deadline.remaining()<=final_reserve:return verified_fallback()
             # No test runs or evidence uploader operate until this step exits.
             # Group commits consist of atomic file replacements. The source
             # journal supports rollback of all attempted current groups.
             for paths,new in changes.items():
                 for name in paths:
+                    if deadline.remaining()<=min(final_reserve,ROLLBACK_RESERVE_SECONDS):raise TimeoutError('Curated commit rollback reserve reached')
                     old,mode=read_verified(root,entries[name])
                     if old!=journal[name][0] or mode!=journal[name][1]: raise ValueError('Commit input differs from staged original')
                     touched.append(name) # include fail-after-replace injection
@@ -555,7 +645,11 @@ def curated_transaction(root,script,compress,budget_limit,replace=replace_bytes,
                 for name in paths:
                     raw,mode=read_verified(root,expected_files[name])
                     if raw!=new or mode!=journal[name][1]:raise ValueError('Atomic group verification failed')
-            if snapshot()!=expected or projected_budget(root,script)>budget_limit:
+            proof_remaining=deadline.remaining()-min(final_reserve,ROLLBACK_RESERVE_SECONDS)
+            if proof_remaining<=0:raise TimeoutError('Curated proof rollback reserve reached')
+            if inventory_at(root,script,proof_remaining)!=expected:raise ValueError('Final actual canonical inventory differs')
+            proof_remaining=deadline.remaining()-min(final_reserve,ROLLBACK_RESERVE_SECONDS)
+            if proof_remaining<=0 or projected_budget(root,script,proof_remaining)>budget_limit:
                 raise ValueError('Final actual canonical projection differs')
             return True
     except RollbackUnverified:
@@ -638,21 +732,22 @@ def guarded_curated_candidate(root,script,compress,budget_limit,marker,plan_seco
     def replace_guarded(path,data,mode):
         guard.before_mutation()
         replace(path,data,mode)
-    fit=curated_transaction(root,script,compress,budget_limit,replace=replace_guarded, cache=cache,deadline=deadline,initial_inventory=first)
+    fit=curated_transaction(root,script,compress,budget_limit,replace=replace_guarded, cache=cache,deadline=deadline,initial_inventory=first,final_reserve=FINAL_RESERVE_SECONDS)
     # This clean return is only valid if exact committed stage or verified
     # rollback. If guard remains on exception, wrapper fails closed.
     def verify():
-        after=inventory_at(root,script)
-        return preserve_group_relation(first,after) and ((projected_budget(root,script)<=budget_limit) if fit else after==first)
+        after=inventory_at(root,script,deadline.remaining())
+        return preserve_group_relation(first,after) and ((projected_budget(root,script,deadline.remaining())<=budget_limit) if fit else after==first)
     guard.complete(verify)
     return fit,cache
 
 MAX_PRODUCT_BYTES=100*1024**2
-def staged_legacy_fallback(root,script,savings_target,budget_limit,marker,cache,deadline,compress_override=None):
+def staged_legacy_fallback(root,script,savings_target,budget_limit,marker,cache,deadline,compress_override=None,worker_target=None,final_reserve=FINAL_RESERVE_SECONDS):
     # Reuse actual old run loop on isolated canonical included originals only.
     # No source mutation until whole stage provenance and mandatory budget fit.
     root=root.resolve(strict=True);script=script.resolve(strict=True)
     guard=Guard(marker,Path(marker).parent)
+    if worker_target is None and compress_override is None:worker_target=lossless_worker
     first=inventory_at(root,script,deadline.remaining())
     entries={e['path']:e for e in first['files']}
     if cache.originals!={p:(e['bytes'],e['sha256']) for p,e in entries.items()}:
@@ -667,10 +762,18 @@ def staged_legacy_fallback(root,script,savings_target,budget_limit,marker,cache,
                 os.link(source,dst,follow_symlinks=False)
         if inventory_at(stage,script,deadline.remaining())!=first or inventory_at(backup,script,deadline.remaining())!=first:
             raise UnverifiedMutation('Stage/backup original inventory mismatch')
-        # The old run's own early budget checks remain intact, with aggregate
-        # remaining deadline as a bound instead of independently reset scans.
-        run(stage,savings_target,budget_check=lambda folder,remain:projected_budget(folder,script,min(remain,deadline.remaining())),
-            budget_limit=budget_limit,budget_seconds=min(3.0,deadline.remaining()),cache=cache,compress_override=compress_override,backup=backup,deadline=deadline)
+        # Derive a necessary checkpoint from the exact canonical projection
+        # (unique media plus manifest), not the legacy raw 7 MiB threshold.
+        # Raw duplicate savings are not canonical savings: even reaching the
+        # dynamic checkpoint cannot certify a fit. The normal bounded stage
+        # must continue until exact projection fits, candidates are exhausted,
+        # or the unchanged shared deadline expires. Final proof still occurs
+        # after restoring collisions and normalizing exact duplicate groups.
+        initial_total=projected_budget(stage,script,deadline.remaining())
+        needed=max(0,initial_total-budget_limit)
+        print(f'Guarded canonical budget checkpoint: {initial_total} - {budget_limit} = {needed} bytes needed (legacy raw threshold {savings_target} does not stop stage)',flush=True)
+        run(stage,needed,budget_check=lambda folder,remain:projected_budget(folder,script,min(remain,deadline.remaining()-(final_reserve if worker_target is not None else 0))),
+            budget_limit=budget_limit,budget_seconds=min(3.0,deadline.remaining()),cache=cache,compress_override=compress_override,backup=backup,deadline=deadline,guarded_budget_only=True,worker_target=worker_target,final_reserve=final_reserve)
         deadline.remaining()
         # A newly found collision can invalidate an earlier staged positive.
         # Restore every blocked original group from verified backup before
@@ -713,21 +816,30 @@ def staged_legacy_fallback(root,script,savings_target,budget_limit,marker,cache,
         touched=[]
         try:
             # New source mutation starts only after whole staged proof fits.
-            deadline.remaining()
+            rollback_reserve=ROLLBACK_RESERVE_SECONDS if worker_target is lossless_worker else min(ROLLBACK_RESERVE_SECONDS,final_reserve/2)
+            if deadline.remaining()<=rollback_reserve:return False
             guard.before_mutation()
             for p in changed:
+                if deadline.remaining()<=rollback_reserve:raise TimeoutError('Commit rollback reserve reached')
                 raw,_=read_verified(stage,efiles[p])
                 old,mode=read_verified(root,entries[p])
                 touched.append(p)
                 replace_bytes(secure_path(root,p),raw,mode)
-            guard.complete(lambda:inventory_at(root,script)==expected and projected_budget(root,script)<=MAX_PRODUCT_BYTES)
+            def commit_proof():
+                remain=deadline.remaining()-rollback_reserve
+                if remain<=0:raise TimeoutError('Commit proof rollback reserve reached')
+                if inventory_at(root,script,remain)!=expected:return False
+                remain=deadline.remaining()-rollback_reserve
+                if remain<=0:raise TimeoutError('Commit proof rollback reserve reached')
+                return projected_budget(root,script,remain)<=MAX_PRODUCT_BYTES
+            guard.complete(commit_proof)
             return True
         except BaseException as exc:
             try:
                 for p in reversed(touched):
                     raw,mode=read_verified(backup,entries[p])
                     replace_bytes(secure_path(root,p),raw,mode)
-                guard.complete(lambda:inventory_at(root,script)==first)
+                guard.complete(lambda:inventory_at(root,script,deadline.remaining())==first)
             except BaseException as rollback:
                 raise UnverifiedMutation('Legacy stage rollback not verified') from rollback
             # Failure was proven rollback; exiting nonzero remains fail closed
