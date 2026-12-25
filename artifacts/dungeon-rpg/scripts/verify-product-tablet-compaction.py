@@ -241,3 +241,111 @@ def verify_guarded_budget_cutoff():
         assert all((root/name).read_bytes()==data for name,data in originals.items())
         print('Guarded exact canonical cutoff regression PASS',initial,cap,raw_target,'calls',len(calls))
 verify_guarded_budget_cutoff()
+
+# Worker capacity/ordering regression: real child processes run the same L11
+# encoder, each deliberately spends one scaled work interval. Sequential old
+# fallback needs four intervals and misses the worker window; two batches fit.
+def verify_parallel_capacity():
+    import time
+    with tempfile.TemporaryDirectory() as t:
+        temp=pathlib.Path(t).resolve();root=temp/'evidence';root.mkdir()
+        guard=temp/'guard';guard.mkdir(mode=0o700);marker=guard/'uncertain'
+        originals={f'visual-{i}.png':varied_png(500-i*12,80,40+i,100) for i in range(4)}
+        for path,data in originals.items():(root/path).write_bytes(data)
+        before=m.inventory_at(root,paths[1]);original_total=m.projected_budget(root,paths[1])
+        enc,release=m.libdeflate_scope()
+        try:exact={p:m.compact(data,enc) for p,data in originals.items()}
+        finally:release()
+        cap=original_total-sum(len(originals[p])-len(exact[p]) for p in originals)+2
+        old_cap=m.MAX_PRODUCT_BYTES;m.MAX_PRODUCT_BYTES=cap
+        try:
+            # Small actual timed batch, with compression reserve scaled only
+            # in fixture, never in production. Four serial sleeps=4.8s.
+            def delayed(data,dest):
+                time.sleep(1.2);m.lossless_worker(data,dest)
+            fit=m.staged_legacy_fallback(root,paths[1],1,cap,marker,m.ExactCandidateCache(before,16*1024**2),m.Deadline(12),worker_target=delayed,final_reserve=8)
+            assert fit, 'two parallel batches did not reach feasible capacity before reserve'
+            assert all((root/p).read_bytes()==exact[p] for p in originals)
+            assert m.projected_budget(root,paths[1])<=cap and not marker.exists()
+            assert m.preserve_group_relation(before,m.inventory_at(root,paths[1]))
+        finally:m.MAX_PRODUCT_BYTES=old_cap
+        print('Bounded two-process scaled capacity reaches exact cap PASS')
+verify_parallel_capacity()
+
+def verify_worker_failure_deadline():
+    import multiprocessing,time
+    data=varied_png(300,80,31,100)
+    with tempfile.TemporaryDirectory() as t:
+        temp=pathlib.Path(t);late=temp/'late'
+        def slow(raw,dest):
+            time.sleep(2);late.write_bytes(b'escaped');m.lossless_worker(raw,dest)
+        result=m.parallel_batch([((len(data),m.sha(data)),data)],m.Deadline(.8),.4,target=slow)
+        assert result is None and not multiprocessing.active_children() and not late.exists()
+        def bad(raw,dest):dest.write_bytes(b'not PNG')
+        try:m.parallel_batch([((len(data),m.sha(data)),data)],m.Deadline(3),.2,target=bad)
+        except ValueError:pass
+        else:raise AssertionError('malformed worker result accepted')
+        def crash(raw,dest):raise RuntimeError('injected')
+        try:m.parallel_batch([((len(data),m.sha(data)),data)],m.Deadline(3),.2,target=crash)
+        except ValueError:pass
+        else:raise AssertionError('worker failure accepted')
+        assert not multiprocessing.active_children() and not late.exists()
+    print('Worker timeout, kill/join, malformed result and child exception PASS')
+verify_worker_failure_deadline()
+
+def verify_parallel_collision_duplicate_no_fit():
+    with tempfile.TemporaryDirectory() as t:
+        temp=pathlib.Path(t).resolve();root=temp/'evidence';root.mkdir();guard=temp/'guard';guard.mkdir();marker=guard/'uncertain'
+        a=varied_png(500,80,1,100);b=varied_png(500,80,1,200);c=varied_png(400,75,2,100);d=varied_png(400,70,3,100)
+        originals={'visual-a.png':a,'visual-a-copy.png':a,'visual-b.png':b,'visual-c.png':c,'visual-d.png':d,'ignored.png':a,'visual-video.webm':b'video exact','player-death-test.trace.json':b'{}'}
+        for p,data in originals.items():(root/p).write_bytes(data)
+        before=m.inventory_at(root,paths[1]);initial=m.projected_budget(root,paths[1]);enc,release=m.libdeflate_scope()
+        try:exact={p:m.compact(data,enc) for p,data in originals.items() if p.endswith('.png')}
+        finally:release()
+        cap=initial-(len(c)-len(exact['visual-c.png']))-(len(d)-len(exact['visual-d.png']))+2
+        old_cap=m.MAX_PRODUCT_BYTES;m.MAX_PRODUCT_BYTES=cap
+        try:
+            fit=m.staged_legacy_fallback(root,paths[1],1,cap,marker,m.ExactCandidateCache(before,1024),m.Deadline(16),worker_target=m.lossless_worker,final_reserve=7)
+            assert fit and not marker.exists() and m.preserve_group_relation(before,m.inventory_at(root,paths[1]))
+            assert all((root/p).read_bytes()==originals[p] for p in originals if p not in ('visual-c.png','visual-d.png'))
+            assert all((root/p).read_bytes()==exact[p] for p in ('visual-c.png','visual-d.png'))
+            for p,data in originals.items():(root/p).write_bytes(data)
+            m.MAX_PRODUCT_BYTES=1
+            fit=m.staged_legacy_fallback(root,paths[1],1,1,marker,m.ExactCandidateCache(before,1024),m.Deadline(16),worker_target=m.lossless_worker,final_reserve=7)
+            assert fit is False and not marker.exists() and m.inventory_at(root,paths[1])==before
+            assert all((root/p).read_bytes()==data for p,data in originals.items())
+        finally:m.MAX_PRODUCT_BYTES=old_cap
+        print('Parallel ordered collision rollback, exact duplicate spill, excluded media and impossible budget PASS')
+verify_parallel_collision_duplicate_no_fit()
+
+def verify_parallel_reserve_rollback():
+    import time
+    with tempfile.TemporaryDirectory() as t:
+        temp=pathlib.Path(t).resolve();root=temp/'evidence';root.mkdir();guard=temp/'guard';guard.mkdir();marker=guard/'uncertain'
+        originals={'visual-a.png':varied_png(500,80,11,100),'visual-b.png':varied_png(490,80,12,100)}
+        for p,data in originals.items():(root/p).write_bytes(data)
+        before=m.inventory_at(root,paths[1]);original_total=m.projected_budget(root,paths[1]);enc,release=m.libdeflate_scope()
+        try:exact={p:m.compact(data,enc) for p,data in originals.items()}
+        finally:release()
+        cap=original_total-sum(len(originals[p])-len(exact[p]) for p in originals)+2
+        old_cap=m.MAX_PRODUCT_BYTES;m.MAX_PRODUCT_BYTES=cap
+        try:
+            def slow(raw,dest):time.sleep(3);m.lossless_worker(raw,dest)
+            fit=m.staged_legacy_fallback(root,paths[1],1,cap,marker,m.ExactCandidateCache(before,1024),m.Deadline(8),worker_target=slow,final_reserve=6)
+            assert not fit and not marker.exists() and m.inventory_at(root,paths[1])==before
+            actual_replace=m.replace_bytes;attempts=[]
+            def fail_after(path,data,mode):
+                actual_replace(path,data,mode)
+                if path.parent==root and not attempts:
+                    attempts.append(path);raise OSError('injected fail after original mutation')
+            m.replace_bytes=fail_after
+            try:
+                try:m.staged_legacy_fallback(root,paths[1],1,cap,marker,m.ExactCandidateCache(before,1024),m.Deadline(16),worker_target=m.lossless_worker,final_reserve=7)
+                except OSError:pass
+                else:raise AssertionError('mutation failure not surfaced')
+            finally:m.replace_bytes=actual_replace
+            assert len(attempts)==1 and not marker.exists() and m.inventory_at(root,paths[1])==before
+            assert all((root/p).read_bytes()==d for p,d in originals.items())
+        finally:m.MAX_PRODUCT_BYTES=old_cap
+        print('Parallel reserve-exhausted no-fit and fail-after-replace exact rollback/guard PASS')
+verify_parallel_reserve_rollback()
