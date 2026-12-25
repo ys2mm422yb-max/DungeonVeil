@@ -110,7 +110,7 @@ export async function installPendingGiftEvidence(page, fixture) {
         }
       }
       const r = node.getBoundingClientRect();
-      return { id: node.getAttribute('data-testid'), opacity, visible,
+      return { id: node.getAttribute('data-testid'), objectId:objectId(node), opacity, visible,
         rect: { x:r.x, y:r.y, w:r.width, h:r.height }, animations };
     };
     const showing = x => !!x && x.visible && x.opacity > 0 && x.rect.w > 0 && x.rect.h > 0;
@@ -171,8 +171,48 @@ export async function installPendingGiftEvidence(page, fixture) {
     proof.stable = (a,b) => {
       if (!proof.isReady(a) || !proof.isReady(b) || a.documentId !== b.documentId ||
           a.host.canvasId !== b.host.canvasId || a.host.expected !== b.host.expected || a.owner.ownerId !== b.owner.ownerId || a.owner.hostId !== b.owner.hostId) return false;
-      const same = (x,y) => x.id === y.id && ['x','y','w','h'].every(k => Math.abs(x.rect[k]-y.rect[k]) <= 1);
+      const same = (x,y) => x.id === y.id && Number.isInteger(x.objectId) && x.objectId>0 && x.objectId===y.objectId && ['x','y','w','h'].every(k => Math.abs(x.rect[k]-y.rect[k]) <= 1);
       return same(a.title,b.title) && a.cards.every((x,i) => same(x,b.cards[i]));
+    };
+    // waitForFunction predicates must be synchronous: Playwright 1.55 tests
+    // raw Promise truthiness before resolving it. Count actual scheduled RAF
+    // callbacks, not polls; first stable sample + two distinct stable frames.
+    proof.nativeRecoveryEvidence = (r, c) => {
+      if (!c) return true;
+      if (r.documentId!==c.id || r.owner.ownerId!==c.ownerId || r.owner.hostId!==c.hostId ||
+          r.host?.canvasId!==c.canvasId || r.host.expected!==c.key) return false;
+      const native=proof.native.find(e=>e.type==='webglcontextrestored'&&!e.lost&&e.at>=c.releaseAt);
+      const generic=proof.events.find(e=>native&&e.at>=c.armedAt&&e.at>=native.at&&e.name==='dungeon-veil-room-ready'&&e.fallback===true&&e.recovered===true&&!e.key&&e.floor===null&&!e.failed);
+      const painted=proof.events.find(e=>generic&&e.at>=generic.at&&e.name==='dungeon-veil-solo-gift-recovery-painted'&&e.key===c.key&&e.floor===11&&e.canvasId===c.canvasId&&!e.failed);
+      return !!painted;
+    };
+    proof.observeStableGiftFrames = (token, constraint=null) => {
+      if (proof.giftFrameWait?.token!==token) proof.giftFrameWait={token,pending:false,baseline:null,times:[],lastAt:-Infinity,error:null};
+      const w=proof.giftFrameWait;
+      if(w.error) throw w.error;
+      const qualifies=r=>proof.isReady(r)&&proof.nativeRecoveryEvidence(r,constraint);
+      const reset=()=>{w.baseline=null;w.times=[];};
+      const current=proof.read();
+      if(!qualifies(current)) reset();
+      else if(w.baseline&&!proof.stable(w.baseline,current)) reset();
+      if(w.times.length===3&&w.baseline&&qualifies(current)&&proof.stable(w.baseline,current))
+        return {snapshot:current,frameTimes:w.times.slice()};
+      if(!w.pending) {
+        w.pending=true;
+        requestAnimationFrame(at=>{
+          if(proof.giftFrameWait!==w) return;
+          w.pending=false;
+          try {
+            if(!Number.isFinite(at)||at<=w.lastAt) return;
+            w.lastAt=at;
+            const r=proof.read();
+            if(!qualifies(r)){reset();return;}
+            if(!w.baseline||!proof.stable(w.baseline,r)){reset();w.baseline=r;}
+            w.times.push(at);
+          } catch(error) {w.error=error;}
+        });
+      }
+      return false;
     };
   }, {...fixture,origin});
   return traffic;
@@ -182,19 +222,47 @@ const read = page => page.evaluate(() => window.__dvPendingGiftProof.read());
 const saved = page => page.evaluate(() => JSON.parse(localStorage.getItem('dungeon-veil-save')));
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
+let giftFrameWaitSerial=0;
+async function waitForStableGiftFrames(page,timeout,constraint,label) {
+  const token=++giftFrameWaitSerial;
+  let handle;
+  try {
+    handle=await page.waitForFunction(({token,constraint})=>{
+      const p=window.__dvPendingGiftProof;
+      return p ? p.observeStableGiftFrames(token,constraint) : false;
+    },{token,constraint},{polling:'raf',timeout});
+    const result=await handle.jsonValue();
+    expect(result?.frameTimes).toHaveLength(3);
+    expect(result.frameTimes.every(Number.isFinite)).toBe(true);
+    expect(result.frameTimes[0]<result.frameTimes[1]&&result.frameTimes[1]<result.frameTimes[2]).toBe(true);
+    expect(result.snapshot?.owner?.active).toBe(true);
+    return result;
+  } catch(error) {
+    // Diagnostic only; never extend the original gate or retry its outcome.
+    let timer;
+    try {
+      const raw=await Promise.race([page.evaluate(()=>{const p=window.__dvPendingGiftProof;return p?{read:p.read(),native:p.native.slice(),frameTimes:p.giftFrameWait?.times.slice()??[]}:null;}),new Promise(resolve=>{timer=setTimeout(()=>resolve(null),500)})]);
+      console.error('GIFT_OWNER_STABLE_WAIT_FAILED '+JSON.stringify({label,timeout,constraint,error:String(error),raw}));
+    } catch(diagnosticError) {console.error('GIFT_OWNER_STABLE_WAIT_FAILED '+JSON.stringify({label,error:String(error),diagnosticError:String(diagnosticError)}));}
+    finally{clearTimeout(timer);}
+    throw error;
+  } finally {if(handle) await handle.dispose();}
+}
+
 export async function captureSettledGift(page, testInfo, fileName) {
-  const wait = await page.waitForFunction(async () => {
-    const p = window.__dvPendingGiftProof, a = p.read();
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    return p.stable(a,p.read());
-  }, null, { polling: 'raf', timeout: 60_000 });
-  await wait.dispose();
+  const waited=await waitForStableGiftFrames(page,60_000,null,fileName);
   const before = await read(page);
+  if(!await page.evaluate(({a,b})=>window.__dvPendingGiftProof.stable(a,b),{a:waited.snapshot,b:before})) {
+    console.error('GIFT_OWNER_CAPTURE_UNSTABLE '+JSON.stringify({fileName,phase:'before-screenshot',waited,before}));
+    throw new Error('Pending gift changed after qualifying RAFs and before screenshot');
+  }
   console.log('GIFT_OWNER_CAPTURE_START '+JSON.stringify({fileName,documentId:before.documentId,owner:before.owner,host:before.host,state:before.state}));
   const bytes = await page.screenshot({path:testInfo.outputPath(fileName),scale:'css',animations:'allow'});
   const after = await read(page);
-  expect(await page.evaluate(({a,b}) => window.__dvPendingGiftProof.stable(a,b), {a:before,b:after})).toBe(true);
-  return {before,after,sha256:digest(bytes)};
+  const stable=await page.evaluate(({a,b}) => window.__dvPendingGiftProof.stable(a,b), {a:before,b:after});
+  if(!stable) console.error('GIFT_OWNER_CAPTURE_UNSTABLE '+JSON.stringify({fileName,phase:'after-screenshot',waited,before,after}));
+  expect(stable).toBe(true);
+  return {before,after,frameTimes:waited.frameTimes,sha256:digest(bytes)};
 }
 
 export async function forceRealPendingGiftWatchdogReload(page, testInfo, offer, originalSave, {sameDocumentRecovery=false}={}) {
@@ -307,18 +375,12 @@ export async function forceRealPendingGiftWatchdogReload(page, testInfo, offer, 
       const at=performance.now();p.nativeRestore();return at;
     });
     try {
-      const wait=await page.waitForFunction(async ({id,ownerId,hostId,canvasId,key,armedAt,releaseAt})=>{
-        const p=window.__dvPendingGiftProof,a=p.read();
-        if(a.documentId!==id||a.owner.ownerId!==ownerId||a.owner.hostId!==hostId||a.host?.canvasId!==canvasId||
-          !p.native.some(e=>e.type==='webglcontextrestored'&&!e.lost&&e.at>=releaseAt))return false;
-        const generic=p.events.find(e=>e.at>=armedAt&&e.at>=releaseAt&&e.name==='dungeon-veil-room-ready'&&e.fallback===true&&e.recovered===true&&!e.key&&e.floor===null&&!e.failed);
-        const painted=p.events.find(e=>generic&&e.at>=generic.at&&e.name==='dungeon-veil-solo-gift-recovery-painted'&&e.key===key&&e.floor===11&&e.canvasId===canvasId&&!e.failed);
-        if(!generic||!painted)return false;
-        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        return p.stable(a,p.read());
-      },{id:before.documentId,ownerId:before.owner.ownerId,hostId:before.owner.hostId,canvasId:before.host.canvasId,key:before.host.expected,armedAt:blocked.injectionStart,releaseAt},{timeout:10000,polling:'raf'});
-      await wait.dispose();
+      const constraint={id:before.documentId,ownerId:before.owner.ownerId,hostId:before.owner.hostId,canvasId:before.host.canvasId,key:before.host.expected,armedAt:blocked.injectionStart,releaseAt};
+      const settledRecovery=await waitForStableGiftFrames(page,10000,constraint,'same-document-native-recovery');
       const recovered=await read(page), restoredSave=await saved(page);
+      const recoveryStable=await page.evaluate(({a,b,c})=>{const p=window.__dvPendingGiftProof;return p.stable(a,b)&&p.nativeRecoveryEvidence(b,c);},{a:settledRecovery.snapshot,b:recovered,c:constraint});
+      if(!recoveryStable)console.error('GIFT_OWNER_CAPTURE_UNSTABLE '+JSON.stringify({phase:'after-native-wait',settledRecovery,recovered,constraint}));
+      expect(recoveryStable).toBe(true);
       expect(recovered.documentId).toBe(before.documentId);expect(recovered.owner.active).toBe(true);
       expect(recovered.owner.ownerId).toBe(before.owner.ownerId);expect(recovered.owner.hostId).toBe(before.owner.hostId);
       expect(recovered.host.canvasId).toBe(before.host.canvasId);expect(recovered.host.expected).toBe(before.host.expected);
